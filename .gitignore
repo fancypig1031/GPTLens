@@ -1,0 +1,44 @@
+# Local builds, test output and portable installs
+/build/
+/build-*/
+/portable*/
+/probe*/
+/dist/
+/out/
+/bin/
+/obj/
+*.exe
+*.dll
+*.pdb
+*.lnk
+*.zip
+*.7z
+*.tmp
+*.bak
+*.log
+
+# Per-account state and local capture data
+/.codex/
+.env
+.env.*
+*.dat
+*.rec
+*.lens
+*.state
+*.sqlite*
+*.jsonl
+**/hooks.json
+**/auth.json
+**/public-quota-*.json
+**/isolated-journal/
+**/fixture-*/
+
+# Tools and editors
+/node_modules/
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+Thumbs.db
+Desktop.ini

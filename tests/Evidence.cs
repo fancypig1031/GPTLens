@@ -1,0 +1,80 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+namespace Lens {
+    partial class Tests {
+        static void EvidenceTests(){
+            string th=Guid.NewGuid().ToString(),turn=Guid.NewGuid().ToString(),item="msg_aa111";
+            var trace=new TraceIndex(AppDomain.CurrentDomain.BaseDirectory);
+            var noticeTurn=Guid.NewGuid().ToString();
+            var rawNotice=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {method="model/rerouted",
+                @params=new {threadId=th,turnId=noticeTurn,fromModel="gpt-5",toModel="gpt-5-mini",reason="other"}});
+            trace.ObserveNotification(Guid.NewGuid().ToString(),rawNotice);
+            trace.ObserveNotification(th,"ignored text "+rawNotice);
+            Verify(trace.RouteFor(th+"/"+noticeTurn)==null,"reject foreign or quoted notification");
+            trace.ObserveNotification(th,rawNotice);
+            var notice=trace.RouteFor(th+"/"+noticeTurn);
+            Verify(notice!=null&&!notice.Fallback&&notice.To=="gpt-5-mini","structured route distinct from explicit fallback");
+            string log="turn.id="+turn+" turn_id="+turn+" model=gpt-5 model=gpt-5 item_type=\"message\" item_id=\""+item+"\"";
+            trace.Observe(th,log);
+            var key=TraceIndex.MatchKey(th,turn,item);
+            Verify(trace.Lookup(key)=="gpt-5","trace by three IDs");
+            Verify(trace.Lookup(TraceIndex.MatchKey(th,turn,"msg_bb"))=="","wrong item");
+            Verify(trace.Lookup(TraceIndex.MatchKey(th,Guid.NewGuid().ToString(),item))=="","wrong turn");
+            Verify(trace.Lookup(TraceIndex.MatchKey(Guid.NewGuid().ToString(),turn,item))=="","wrong thread");
+            trace.Observe(th,log.Replace("gpt-5","gpt-6"));Verify(trace.Lookup(key)=="","contradictory log rejected");
+            trace.Observe(th,log.Replace(item,"msg_cc").Replace("message","custom_tool_call"));
+            Verify(trace.Lookup(TraceIndex.MatchKey(th,turn,"msg_cc"))=="","tool ignored");
+            var list=new List<Report>();
+            var tr=new TurnReader(th,o=>list.Add(Analysis.Evaluate(o)));
+            tr.Read(Event("event_msg",new{type="task_started",turn_id=turn}));
+            tr.Read(Event("turn_context",new{turn_id=turn,model="gpt-5"}));
+            Verify(list.Last().IdentityScore==0,"configuration not actual");
+            tr.Read(Event("event_msg",new{type="model_reroute",turn_id=turn,from_model="gpt-5",to_model="gpt-5-mini",reason="model_fallback"}));
+            tr.Read(Event("response_item",new{type="message",id=item,role="assistant",phase="final_answer",metadata=new{model_id="gpt-5-mini"},content=new[]{new{text="sample"}}}));
+            tr.Read(Event("event_msg",new{type="task_complete",turn_id=turn,last_agent_message="sample"}));
+            var r=list.Last();
+            Verify(r.TraceKey==key&&r.Fallback&&r.Model=="gpt-5-mini"&&r.Identity.From=="gpt-5","explicit reroute preserved");
+            Verify(r.IdentityScore>97,"matching channels support ID");
+            var b=new Baseline();b.Review(r);
+            Verify(r.Result.Risk<0&&r.Result.Verdict=="明确回退"&&b.Total==0,"fallback is a route signal, not proof of a quality drop");
+            var conflict=r.WithEvent("gpt-5");
+            b.Review(conflict);
+            Verify(conflict.Model=="gpt-5-mini"&&conflict.Identity.Conflict&&conflict.IdentityScore<r.IdentityScore,"response wins over event");
+            Verify(conflict.Result.Reliability==r.Result.Reliability,"metadata conflict affects identity only");
+            Verify(!Identity.IsFallback("transport_fallback")&&!Identity.IsFallback("not_fallback"),"not a model fallback");
+            var next=Guid.NewGuid().ToString();
+            tr.Read(Event("event_msg",new{type="task_started",turn_id=next}));
+            tr.Read(Event("event_msg",new{type="task_complete",turn_id=next,last_agent_message="gpt-5-mini"}));
+            Verify(list.Last().IdentityScore==0&&list.Last().TraceKey==""&&!list.Last().Fallback,"no previous route");
+            var d=new Dictionary<string,object>{{"id",new string('a',24)},{"thread",new string('b',24)},{"check","testB:11111"},{"chars",121},{"selected","gpt-5"},{"used","gpt-5"},{"slug","gpt-5"}};
+            var good=WebSource.Decode(d);b.Review(good);
+            Verify(good.Result.Risk==0&&good.TestScore==5&&good.Result.Reliability>0,"verified result");
+            d["metadata"]=new Dictionary<string,object>{{"actual_model","gpt-5-mini"},{"requested_model","gpt-5"},{"routed_from_model","gpt-5"},{"routed_to_model","gpt-5-mini"},{"is_fallback",true}};
+            var bad=WebSource.Decode(d);b.Review(bad);
+            Verify(bad.Model=="gpt-5-mini"&&bad.Identity.Conflict&&bad.Fallback&&bad.Result.Risk==good.Result.Risk,"web response outranks DOM without altering the measured result");
+            Verify(b.Total==0,"late fallback removes prior baseline entry");
+            var normal=new Baseline();var first=SampleTurn(1);normal.Review(first);
+            Verify(first.Result.Risk<0&&first.IdentityScore==0,"insufficient is not zero risk");
+            var strong=SampleTurn(2).WithEvent("gpt-5");normal.Review(strong);
+            Verify(strong.Result.Reliability==first.Result.Reliability&&strong.Result.Verdict=="暂无法判断","model agreement cannot certify quality");
+            for(int i=3;i<23;i++)normal.Review(SampleTurn(i));
+            var final=SampleTurn(23).WithEvent("gpt-5");normal.Review(final);
+            Verify(final.Result.Reliability>strong.Result.Reliability,"sample support grows");
+            var skew=SampleTurn(24,reason:5,output:100,size:55).WithEvent("gpt-5");normal.Review(skew);
+            Verify(skew.Result.Risk>final.Result.Risk&&skew.Result.Risk>30,"joint signal raises risk");
+            var single=SampleTurn(25,reason:0).WithEvent("gpt-5");normal.Review(single);
+            Verify(single.Result.Risk==0,"reason alone not risk");
+            var fast=SampleTurn(26).WithEvent("gpt-5");fast.Stats.Generation=3;fast.Stats.First=2;normal.Review(fast);
+            Verify(fast.Result.Risk==0,"timing alone cannot trigger");
+            Verify(Risk.Share(new Sample(fast))==.125,"reported reasoning share");
+            Verify(Risk.Share(new Sample(SampleTurn(27,reason:-1)))<0,"missing share not zero");
+            var varied=new Baseline();
+            for(int i=0;i<20;i++)varied.Review(SampleTurn(i,output:i%2==0?100:10000));
+            var broad=SampleTurn(23).WithEvent("gpt-5");varied.Review(broad);
+            Verify(broad.Result.Reliability<final.Result.Reliability,"noisy reference lowers confidence");
+            var interrupted=SampleTurn(34);interrupted.Partial=true;normal.Review(interrupted);
+            Verify(interrupted.Result.Risk==-1&&interrupted.Result.Reliability==-1,"no score for interrupted");
+        }
+    }
+}

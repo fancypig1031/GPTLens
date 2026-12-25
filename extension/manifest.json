@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "GPT Lens · 回复检测",
+  "version": "3.2.0",
+  "description": "在 ChatGPT 页面按消息 ID 匹配已返回的模型和路由标记，仅将筛选后的元数据与校验结果交给本机悬浮窗。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwYwysxKN1MrG34j7ojv1l/A5O+BzU3m5QOGn8y2G6IVmjW9sRfjtzYqEOG/rjNOcZZYLjKZGfDJx37WjaNO8vwjEtzt944ATHOXOj8EGfZKmJaBVkW2/bsckiAdb/YedAJBb2dF0+EH8pDP9rFlYYLjkvPHSiF1sDoo1Oxc+sTOo34zcaTcH7200Yvh0Ehx2TKmYlEtyhnFKCpd6xBVEHEKUIucAy3X+brovLvLWuOCuDPqi+CjR/rKpa5uyb6EcqC2dQfOutnz1ceY9EdcfqsU4OvD0s8v80avhIg1sQpvgpNnAJl7emq3WB9af5dyGRnMqkAfoKtFw+bast+mUwwIDAQAB",
+  "host_permissions": ["http://127.0.0.1:38761/*"],
+  "action": {"default_title": "GPT Lens · 等待 ChatGPT 网页"},
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{
+    "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+    "js": ["metadata.js"],
+    "world": "MAIN",
+    "run_at": "document_start"
+  },{
+    "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+    "js": ["checks.js", "watch.js"],
+    "run_at": "document_start"
+  }]
+}

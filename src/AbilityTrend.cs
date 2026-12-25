@@ -1,0 +1,62 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Globalization;
+
+namespace Lens {
+    // One score per completed reply, even if several tests were retried. For
+    // ordinary replies pass/fail is binary. A benchmark uses its whole score.
+    internal static class AbilityTrend {
+        // Exact one-sided lower-tail permutation test. Ties count against a
+        // decline. The window is always 3 recent vs up to 9 immediately prior
+        // comparable replies. No search for a particularly favorable split.
+        internal static double LowerTail(int[] scores){
+            if(scores==null||scores.Length<6||scores.Length>12)return 1;
+            int recent=scores[0]+scores[1]+scores[2],total=0,extreme=0;
+            for(int i=0;i<scores.Length-2;i++)
+                for(int j=i+1;j<scores.Length-1;j++)
+                    for(int k=j+1;k<scores.Length;k++){
+                        total++;
+                        if(scores[i]+scores[j]+scores[k]<=recent)extreme++;
+                    }
+            return extreme/(double)total;
+        }
+        public static void Compare(Sample x,Decision d,List<Sample> matched){
+            if(x.Outcome<0||x.Series==""||matched.Count<2)return;
+            var values=new[]{x.Outcome}.Concat(matched.Take(11).Select(s=>s.Outcome)).ToArray();
+            bool test=x.Test>=0;
+            int recent=values.Take(3).Sum(),n=values.Length-3;
+            d.Trend="近 3 次 "+(test?recent+"/15":(recent/5)+"/3 通过");
+            if(n<3){d.TrendNote="同类记录不足 6 次，暂不判定持续下降。";return;}
+            int prior=values.Skip(3).Sum();
+            double p=LowerTail(values);
+            double change=prior/(5.0*n)-recent/15.0;
+            d.Trend+=" · 此前 "+(test?prior+"/"+(5*n):(prior/5)+"/"+n+" 通过");
+            d.TrendNote="同来源、所选设置、模式和检查类型，每轮仅计一次。单侧置换检验 p = "+
+                p.ToString("0.000",CultureInfo.InvariantCulture)+"。连续监测时仅作筛查，无法推断后台身份。";
+            d.Decline=x.Outcome<5&&values.Take(3).Count(v=>v<5)>=2&&prior>=4*n&&change>=.2-1e-9&&p<=.05;
+        }
+        public static void Summarize(Report r,Sample x,Decision d){
+            if(r.Partial||r.Live)return;
+            if(d.Decline){
+                if(x.Series.StartsWith("command/"))
+                    d.Set("检查通过率下降",r.Stats.CheckType+"连续失败，需排查项目或环境问题","warn");
+                else if(x.Series=="rule/language"||x.Series=="rule/limit")
+                    d.Set("需要复核","同类要求的通过率下降，需核对上下文","warn");
+                else d.Set("疑似降智",x.Test>=0?"多轮同类自测成绩下降":"同类要求连续未通过，表现低于之前","alert");
+                return;
+            }
+            if(d.Tone=="alert"||d.Tone=="warn"||d.Tone=="ok")return;
+            if(d.Risk<0){
+                string reason;
+                if(r.MetadataOnly)reason="只有消息标记，无法校验正文";
+                else if(r.Source=="桌面"||r.Source=="网页")reason="没有可核验的答案或明确要求";
+                else if(d.Count<5)reason="缺少可核验结果，同类记录不足 5 条";
+                else reason="未找到可直接核验的任务结果";
+                d.Set("暂无法判断",reason,"neutral");
+            }else if(x.Outcome<0&&d.Risk==0&&r.Stats.CheckExit<0){
+                d.Set("未见异常","同类用量未见异常，答案质量缺少验证","neutral");
+            }
+        }
+    }
+}
