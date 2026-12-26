@@ -42,7 +42,7 @@ namespace Lens {
                 string s=label.Text.Trim();if(s=="")continue;
                 if(!label.Button&&s.Length<30&&Role.IsMatch(s)){
                     finish();user=!s.StartsWith("ChatGPT",StringComparison.OrdinalIgnoreCase);
-                    if(!user)message=new Observation{Source=src,Thread=thread,Prompt=prompt,Evidence="界面选择"};
+                    if(!user)message=new Observation{Source=src,Thread=thread,Prompt=prompt,FlatText=true,Evidence="界面选择"};
                     continue;
                 }
                 if(!label.Button&&complete&&message!=null){
@@ -67,6 +67,13 @@ namespace Lens {
             }
             if(!writing)finish();
             if(result.Count>0){
+                var book=new ContextBook();var trail=new QuestionTrail();
+                var directions=new LocalDirectives.Memory();
+                foreach(var row in result.Skip(Math.Max(0,result.Count-40)))if(!row.Partial){
+                    row.Stats.Context=trail.Read(row.Id,row.At,thread,row.Prompt,false);
+                    row.Stats.Terms=book.Read(row.Id,row.At,row.Prompt,row.Answer,false);
+                    row.Stats.LocalRules=directions.Read(row.Id,row.At,row.Prompt,false);
+                }
                 foreach(var item in result.Take(result.Count-1))item.Selection="";
                 if(selected!="")result.Last().Selection=selected;
             }
@@ -81,9 +88,11 @@ namespace Lens {
         readonly Action<Report> emit;
         readonly Func<bool> extension;
         public volatile bool Enabled=true,Web=true;
+        internal LocalMonitor Local;
         public volatile string Status="等待前台聊天",BrowserStatus="等待前台网页";
         readonly Dictionary<string,DateTime> stable=new Dictionary<string,DateTime>();
         readonly Dictionary<string,string> sent=new Dictionary<string,string>();
+        readonly Dictionary<string,string> lastSeen=new Dictionary<string,string>();
         public ScreenSource(Action<Report> callback,Func<bool> connected){emit=callback;extension=connected;}
         static bool ChatSite(AutomationElement window){
             var fields=window.FindAll(TreeScope.Descendants,new AndCondition(
@@ -136,7 +145,8 @@ namespace Lens {
             string name;
             using(var proc=Process.GetProcessById((int)pid))name=proc.ProcessName.ToLowerInvariant();
             bool web=name=="msedge"||name=="chrome"||name=="firefox"||name=="brave";
-            if(web?(!Web||extension()):(!Enabled||name!="chatgpt"))return;
+            bool linked=web&&extension();
+            if(web?(!Web||linked&&(Local==null||!Local.NeedScreen())):(!Enabled||name!="chatgpt"))return;
             var win=AutomationElement.FromHandle(handle);
             if(web&&!ChatSite(win)){ BrowserStatus="未识别到网站地址";return;}
             string src=web?"网页":"桌面";
@@ -149,20 +159,34 @@ namespace Lens {
                 if(msgs.Count>0)break;
             }
             if(GetForegroundWindow()!=handle)return;
+            if(linked){
+                // Never merge by time or by position. Only an exact pair
+                // digest from the same displayed question and answer joins.
+                foreach(var match in msgs.Skip(Math.Max(0,msgs.Count-16)))Local.MatchVisible(match);
+                return;
+            }
             if(!web&&WorkIndex.Matched(msgs)){Status="工作对话 · 已由 Codex 处理";return;}
             string status=msgs.Count==0?"未读到对话标记":"已识别 · "+msgs.Count+" 条";
             if(web)BrowserStatus=status;else Status=status;
             if(stable.Count>2000)stable.Clear();
             if(sent.Count>2500)sent.Clear();
+            if(lastSeen.Count>400)lastSeen.Clear();
+            string previous;
+            bool known=lastSeen.TryGetValue(thread,out previous);
+            if(!known&&msgs.Count>0)lastSeen[thread]=msgs.Last().Id;
             foreach(var o in msgs.Skip(Math.Max(0,msgs.Count-16))){
                 var key=o.Id;string version=o.Model+"|"+o.Selection;
                 string prev;if(sent.TryGetValue(key,out prev)&&(prev==version||o.Model==""))continue;
                 DateTime first;
                 if(!stable.TryGetValue(key,out first)){stable[key]=DateTime.Now;continue;}
                 if((DateTime.Now-first).TotalSeconds<(o.Strength>=2?1.6:2.7))continue;
+                o.FreshMessage=known&&o==msgs.Last()&&previous!=key&&msgs.Count>1&&msgs[msgs.Count-2].Id==previous;
+                if(o==msgs.Last())lastSeen[thread]=key;
                 sent[key]=version;
                 o.Note="界面读取 · 时间为发现时间";
-                emit(Analysis.Evaluate(o));
+                var record=Analysis.Evaluate(o);
+                if(Local!=null)Local.Capture(record,o);
+                emit(record);
             }
         }
         public void Run(){

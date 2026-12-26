@@ -35,11 +35,12 @@ namespace Lens {
             Verify(box.Visibility==Visibility.Collapsed,"one conversation stays compact");
             var api=ProjectReport("订单接口","api","1",52,4,false,true);
             view.Accept(api);
-            Verify(api.Result.Verdict=="校验异常"&&view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FFFF8087","anomalies are red");
+            Verify(api.Result.Verdict=="校验异常"&&view.UI<TextBlock>("Verdict").Text=="未见降智"&&
+                ((System.Windows.Shapes.Ellipse)((Grid)row(api).Content).Children[0]).Fill.ToString()=="#FFFF8087","one wrong answer is marked red in the archive without claiming a trend");
             var docs=ProjectReport("文档站","docs","1",23,6);
             view.Accept(docs);
             Verify(box.Visibility==Visibility.Visible&&buttons().Length==3&&row(docs)!=null,"show recently completed projects alongside running tasks");
-            Verify(view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FF62E79C"&&view.UI<TextBlock>("ModelState").Foreground.ToString()=="#FF62E79C","healthy and event match green");
+            Verify(view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FF62E79C"&&view.UI<TextBlock>("Verdict").Text=="未见降智","normal headline is green");
             var api2=ProjectReport("订单接口","api","2",14,1,true);view.Accept(api2);
             var title=view.UI<TextBlock>("ProjectTitle");
             Verify(title.Text.Contains("2 进行中")&&buttons().Length==3&&ProjectText(row(shop)).Contains("正在生成|14 次")&&row(docs)==buttons().Last(),"running rows first, followed by completed projects");

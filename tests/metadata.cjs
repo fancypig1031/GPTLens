@@ -155,7 +155,7 @@ async function main(){
     querySelector:()=>null,querySelectorAll:()=>list},Date:{now:()=>time},MutationObserver:class{observe(){}},
     crypto:webcrypto,TextEncoder,clearTimeout(){},setTimeout(){},setInterval(cb){scan=cb},
     chrome:{runtime:{sendMessage:async body=>{posted.push(JSON.parse(JSON.stringify(body)));return {ok:true}}}}});
-  for(const filename of ["checks.js","watch.js"])vm.runInContext(fs.readFileSync("extension/"+filename,"utf8"),context);
+  for(const filename of ["checks.js","audit.js","watch.js"])vm.runInContext(fs.readFileSync("extension/"+filename,"utf8"),context);
   const broadcast=(value,host=origin)=>listen({source:fakeWindow,origin:host,data:{kind:"GPTLens.reply.v3",value}});
   broadcast(seen.at(-1));
   broadcast({id:"stream1",model_id:"gpt-2"},"https://other.example");
@@ -185,6 +185,10 @@ async function main(){
   assert.equal(replies.length,5);
   assert.equal(replies[3].id,replies[4].id);
   assert.equal(replies[4].chars,12);
+  assert.equal(replies[4].fresh,true);
+  assert.equal(replies[0].fresh,false);
+  assert.equal(replies[4].criteria.length,25);
+  assert.ok(replies[4].criteria.every(Number.isInteger));
   list.pop();
   broadcast({id:"reply01",actual_model:"gpt-5.1"});
   await scan();await scan();
@@ -200,6 +204,33 @@ async function main(){
   await scan();time+=2200;await scan();
   assert.equal(posted.at(-1).metadata.model_slug,"gpt-5.2");
   assert.ok(!/PRIVATE|wrap001/.test(JSON.stringify(posted)));
+  list.push(assistant("question32","user","你之前理解错了，PRIVATE_PROMPT"),
+    assistant("reply32","assistant","PRIVATE_BODY 请核对当前版本的测试结果、项目记录和报告。"));
+  await scan();time+=2200;await scan();
+  assert.equal(posted.at(-1).profile.length,14);
+  assert.equal(posted.at(-1).correction,true);
+  assert.ok(posted.at(-1).profile.every(Number.isInteger));
+  assert.ok(!/PRIVATE|question32|reply32|请核对|理解错/.test(JSON.stringify(posted)));
+  assert.equal(posted.at(-1).feedback,-1);
+  assert.match(posted.at(-1).taskKey,/^[a-f0-9]{24}$/);
+  list.push(assistant("q101","user","之后的答复一律以「PRIVATE」开头。"),assistant("reply101","assistant","知道了"),
+            assistant("q102","user","继续测试"),assistant("reply102","assistant","PRIVATE 检查"),
+            assistant("q103","user","继续测试"),assistant("reply103","assistant","普通内容"));
+  await scan();time+=2000;await scan();
+  assert.deepEqual(posted.at(-2).terms,[1,0,0]);
+  assert.deepEqual(posted.at(-1).terms,[1,1,1]);
+  assert.equal(posted.at(-2).taskKey,posted.at(-1).taskKey);
+  assert.ok(!/PRIVATE|开头|普通内容|继续测试|reply10/.test(JSON.stringify(posted)));
+  list.push(assistant("question44","user","处理时长为2分钟。PRIVATE_RECORD"),
+    assistant("reply44","assistant","已收到，PRIVATE_ACK"),
+    assistant("question45","user","请据此回答。PRIVATE_INPUT"),
+    assistant("reply45","assistant","处理时长是96秒。PRIVATE_REPLY。17元 + 4元 = 22元。"));
+  await scan();time+=2200;await scan();
+  const counters44=posted.at(-1).review;
+  assert.ok(counters44&&counters44.length===15&&counters44.every(Number.isInteger));
+  assert.deepEqual(counters44.slice(3,7),[1,1,1,1]);
+  assert.equal(counters44[12],1);
+  assert.ok(!/PRIVATE|处理时长|question4|reply4|96秒|17元/.test(JSON.stringify(posted)));
   console.log("PASS fetch/XHR, SSE, WebSocket frames, interleaving, isolated roles, completed responses, wrapper IDs, late route, no raw content or IDs");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

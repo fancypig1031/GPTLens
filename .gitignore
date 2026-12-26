@@ -18,6 +18,7 @@
 *.log
 
 # Per-account state and local capture data
+/GPTLens-*-本机评估.md
 /.codex/
 .env
 .env.*

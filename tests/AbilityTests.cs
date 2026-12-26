@@ -52,7 +52,7 @@ namespace Lens {
             }
             var last=variants.Last();
             Verify(last.Result.Reliability>variants.First().Result.Reliability&&last.IdentityScore>0&&last.Result.SupportText.IndexOf("型号")<0,"more matched evidence increases support independently");
-            view.Open("details");Render(view,"passive-decline");
+            view.Open("details");ToggleEvidence(view);Render(view,"passive-decline");
             Verify(DetailsText(view).Contains("同类核验")&&DetailsText(view).Contains("gpt-6.3-astra"),"observed decline and model evidence shown separately");
             var next=Passive(6,true);view.Accept(next);
             Verify(!next.Result.Decline&&next.Result.Verdict=="本条校验通过"&&view.archive.Flags.Any(r=>r.RecordKey==last.RecordKey),"recovery does not erase old warnings");

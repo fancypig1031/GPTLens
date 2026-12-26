@@ -33,7 +33,12 @@ namespace Lens {
             try{RunChecks(args);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
         }
         static void RunChecks(string[] args){
+            if(LocalChild.IsChild(args)){LocalChild.Serve(args[0]==LocalChild.FullArg,Environment.CurrentDirectory);return;}
             Console.OutputEncoding=Encoding.UTF8;
+            if(args.Length==2&&args[0]=="--local-models"){WorkerTests(args[1]);Console.WriteLine("PASS "+count);return;}
+            if(args.Length>=2&&args[0]=="--local-replay"){LocalReplay(args);return;}
+            if(args.Contains("--answers")){Answers44();Console.WriteLine("PASS "+count);return;}
+            if(args.Contains("--local")){RuleLocalTests();Console.WriteLine("PASS "+count);return;}
             if(args.Contains("--sample-check")){PeerSmoke();return;}
             if(args.Contains("--quota")){
                 string notice;
@@ -66,10 +71,32 @@ namespace Lens {
                 return;
             }
             if(args.Contains("--listener")){
-                var ws=new WebSource(x=>Console.WriteLine(String.Join("/",x.ModelText,x.Strength,x.Status)));
-                new Thread(ws.Run){IsBackground=true}.Start();Thread.Sleep(400);
-                Console.WriteLine(ws.Failure==""?"READY":"ERROR");Console.ReadLine();return;
+                var fixture=new Baseline();
+                var ws=new WebSource(x=>{
+                    lock(fixture){
+                        fixture.Review(x);
+                        var a=x.Result.Audit;
+                        Console.WriteLine(String.Join("/",x.ModelText,x.Strength,LensApp.Headline(x),ReplyProfile.Valid(x.Stats.Profile)?"profile":"-",
+                            x.Stats.Criteria!=null?"criteria":"-",a!=null?a.Remembered:0,x.Stats.Rule,x.Fail,x.Result.Reliability));
+                    }
+                },0);
+                new Thread(ws.Run){IsBackground=true}.Start();
+                for(int n=0;n<80&&ws.BoundPort==0;n++)Thread.Sleep(25);
+                Console.WriteLine(ws.BoundPort>0?"READY "+ws.BoundPort:"ERROR");Console.ReadLine();return;
             }
+            if(args.Contains("--replay")){
+                var replay=ReplayAudit.Run(args);
+                Console.WriteLine("FileOnly="+replay.Count(r=>r.Result.Audit!=null&&r.Result.Audit.FileEvents>0&&r.Result.Audit.FileEvents==r.Result.Audit.Observed&&
+                        r.Result.Audit.Passed+r.Result.Audit.Failed==r.Result.Audit.Observed)+
+                    " documentedEarlier="+replay.Count(r=>r.Stats.Work!=null&&r.Stats.Work.PassedBeforeDocs>0)+
+                    " calibrated="+replay.Count(r=>r.Result.Signals.Adjustment!=0)+" feedback="+replay.Count(r=>r.Result.Signals.Feedback!=0));
+                return;
+            }
+            if(args.Contains("--summary")){SummaryTests();Console.WriteLine("PASS "+count);return;}
+            if(args.Contains("--upgrade")){PassiveUpgradeTests();Console.WriteLine("PASS "+count);return;}
+            if(args.Contains("--audit")){TaskAuditTests();Console.WriteLine("PASS "+count);return;}
+            if(args.Contains("--coverage")){LiteCoverage();return;}
+            if(args.Contains("--light")){LightweightTests();Console.WriteLine("PASS "+count);return;}
             EvidenceTests();
             RealtimeTests();
             RequestTests(args.Contains("--offline"));
@@ -151,6 +178,12 @@ namespace Lens {
             MergeTests();
             ProjectTests();
             AbilityTests();
+            LightweightTests();
+            TaskAuditTests();
+            PassiveUpgradeTests();
+            SummaryTests();
+            RuleLocalTests();
+            Answers44();
             var queued=new LensApp(true);
             for(int i=0;i<24;i++)queued.Queue(SampleTurn(i));
             queued.window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,new Action(()=>{}));
@@ -188,7 +221,14 @@ namespace Lens {
             var real=new LogSource(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex","sessions"),r=>recent.Add(r));
             var watch=System.Diagnostics.Stopwatch.StartNew();real.Poll();int initial=recent.Count;real.Poll();
             Console.WriteLine("Local log check: "+initial+" reports, "+recent.Count(r=>r.Live)+" live, "+recent.Count(r=>r.Strength>0)+" model hints. "+watch.ElapsedMilliseconds+" ms");
-            Verify(recent.Count==initial,"no duplicates on rescan");
+            // Other active projects and late receipts can legitimately advance
+            // between scans. Re-delivering an unchanged revision is a duplicate.
+            Func<Report,string> revision=r=>Data.Hash(String.Join("|",r.Id,r.At.Ticks,r.Pulse.Ticks,r.Live,r.Partial,
+                r.Stats.Finished,r.Stats.Calls,r.Stats.Chars,r.Stats.Output,r.Stats.CheckExit,r.TraceKey,r.ModelText,r.Strength,
+                r.Identity.RouteText,r.Identity.Conflict,r.Identity.ExactTrace,r.ProgressModel,r.ProgressMessages,r.Restored));
+            var seenRevisions=new HashSet<string>(recent.Take(initial).Select(revision));
+            Verify(recent.Skip(initial).All(r=>seenRevisions.Add(revision(r))),"no duplicate unchanged reports on rescan");
+            if(recent.Count>initial)recent=recent.GroupBy(v=>v.Id).Select(g=>g.Last()).OrderBy(r=>r.At).ToList();
             if(initial>0){
                 var actual=new LensApp(true,real.Quota);foreach(var r in recent)actual.Accept(r);Render(actual,"live");
                 actual.Open("quota");Render(actual,"quota-live");actual.Open("points");Render(actual,"quota-live-points");
@@ -216,6 +256,7 @@ namespace Lens {
                     connected.Open("details");Render(connected,"connected");
                 }
                 var complete=recent.Where(x=>!x.Partial&&!x.Live&&x.Stats.Finished).ToList();
+                LiteReport(complete);
                 Console.WriteLine("Stream index "+real.TraceStatus+" / exact keys "+complete.Count(x=>x.TraceKey!="")+" / joined "+complete.Count(x=>x.Identity.ExactTrace)+" / conflicts "+complete.Count(x=>x.Identity.Conflict));
                 Console.WriteLine("Response fields "+complete.Count(x=>x.Identity.ResponseField)+" / last 10 event matches "+complete.OrderByDescending(r=>r.At).Take(10).Count(x=>x.Identity.ExactTrace));
                 Console.WriteLine("Distinct confidence values "+complete.Select(x=>x.Result.Reliability).Distinct().Count()+" | risk scored "+complete.Count(x=>x.Result.Risk>=0)+" | reroutes "+complete.Count(x=>x.Identity.RouteKind!=""));
@@ -223,7 +264,7 @@ namespace Lens {
                 Console.WriteLine("Complete: "+complete.Count+" / learned "+actual.baseline.Total+
                     " / reasoning "+complete.Count(x=>x.Stats.Reason>=0)+" / first "+complete.Count(x=>x.Stats.First>=0)+" / speed "+complete.Count(x=>x.Stats.Speed>0));
                 foreach(var group in complete.GroupBy(v=>v.Stats.Mode)){
-                    Console.WriteLine(group.Key+" "+group.Count()+" | "+String.Join("  ",group.GroupBy(x=>x.Result.Verdict).Select(g=>g.Key+"="+g.Count())));
+                    Console.WriteLine(group.Key+" "+group.Count()+" | "+String.Join("  ",group.GroupBy(x=>LensApp.Headline(x)).Select(g=>g.Key+"="+g.Count())));
                 }
                 var recentDone=complete.LastOrDefault();
                 if(recentDone!=null){
@@ -236,7 +277,7 @@ namespace Lens {
                     }
                     detail.Open("details");Render(detail,"replay");
                     var selected=detail.reports.First();
-                    Console.WriteLine("Latest completed "+selected.At.ToString("HH:mm:ss")+" · "+selected.Result.Verdict+
+                    Console.WriteLine("Latest completed "+selected.At.ToString("HH:mm:ss")+" · "+LensApp.Headline(selected)+
                         " · risk "+selected.Result.Score+" · confidence "+selected.Result.Level+
                         " · identity "+selected.Confidence+" · event "+selected.Identity.ExactTrace+
                         " · response field "+selected.Identity.ResponseField+" · model "+selected.Model+
@@ -258,7 +299,9 @@ namespace Lens {
             Verify(DetailsText(view).Contains("所选模型|gpt-5|型号置信度|仅有所选型号  ·  0/100")&&!DetailsText(view).Contains("调用模型"),"configuration never fills active model");
             var eventOnly=turn.WithEvent("gpt-5-mini");view.Accept(eventOnly);
             Verify(DetailsText(view).Contains("调用模型|gpt-5-mini|型号置信度|最终事件  ·  68/100")&&!DetailsText(view).Contains("未确认"),"event and score shown directly");
-            Verify(view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FFFF8087"&&view.UI<TextBlock>("ModelState").Foreground.ToString()=="#FF62E79C","suspected downgrade red, final event green");
+            Verify(view.UI<TextBlock>("Verdict").Text=="未见降智"&&view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FF62E79C"&&
+                view.UI<StackPanel>("Panel").Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Any(t=>t.Text.Contains("最终事件")&&t.Foreground.ToString()=="#FF62E79C"),
+                "model switch alone cannot change capability and final event stays green");
             Render(view,"event-only");
             var mixed=eventOnly.Copy();mixed.Requests=new RequestRecord{Completed=6,Models=new[]{"gpt-5","gpt-5-mini"}};
             view.Accept(mixed);
@@ -273,7 +316,7 @@ namespace Lens {
             Verify(compact.Contains("所选模型|gpt-5|调用模型|gpt-5")&&compact.Contains("成功调用|6 次"),"matching success in compact details");
             Verify(compact.Contains("推理 Token")&&compact.Contains("首 Token")&&compact.Contains("生成速度")&&!compact.Contains("判断规则"),"only parameters in details");
             Verify(view.UI<StackPanel>("Panel").ActualHeight<280&&view.UI<ScrollViewer>("Scroll").ScrollableHeight==0,"typical completion fits without scrolling");
-            Verify(view.UI<TextBlock>("Type").Text.Contains(successful.Result.Level)&&view.UI<TextBlock>("Verdict").Text==successful.Result.Verdict,"summary includes verdict and confidence");
+            Verify(view.UI<TextBlock>("Type").Text.Contains(successful.Result.Level)&&view.UI<TextBlock>("Verdict").Text==LensApp.Headline(successful),"summary includes verdict and confidence");
             var routeOnly=turn.Copy();routeOnly.Identity.Route("gpt-5","gpt-5-mini",false);routeOnly.Identity.Resolve(routeOnly);view.Accept(routeOnly);
             Verify(DetailsText(view).Contains("路由型号|gpt-5-mini")&&!DetailsText(view).Contains("调用模型"),"route alone is not a successful request");
             routeOnly=routeOnly.Copy();routeOnly.Requests=new RequestRecord{Completed=6,Models=new[]{"gpt-5-mini"}};view.Accept(routeOnly);
@@ -281,7 +324,7 @@ namespace Lens {
             var pending=Analysis.Evaluate(new Observation{Source="Codex",Live=true,Id="pending",Selection="gpt-5"});
             pending.Requests=new RequestRecord{Completed=1,Models=new[]{"gpt-5-mini"}};
             view.Accept(pending);
-            Verify(DetailsText(view).Contains("调用模型|gpt-5-mini")&&!DetailsText(view).Contains("生成速度")&&view.UI<TextBlock>("RiskScore").Text=="","in-flight details do not claim final metrics");
+            Verify(DetailsText(view).Contains("调用模型|gpt-5-mini")&&!DetailsText(view).Contains("生成速度")&&view.UI<TextBlock>("Type").Text=="","in-flight details do not claim final metrics");
             var web=new LensApp(true);
             var resp=new Identity();resp.Add("response","actual_model","gpt-5",99);
             web.Accept(Analysis.Evaluate(new Observation{Source="网页",Identity=resp,Answer="hello",Selection="auto"}));web.Open("details");

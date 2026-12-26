@@ -285,9 +285,9 @@ namespace Lens {
             active.Observe("thread",now,pair,"gpt-6.3-astra","",Usage(),1,0);active.Publish(now);
             var view=new LensApp(true,active);
             for(int i=0;i<8;i++)view.Accept(SampleTurn(i));
-            Verify(view.UI<TextBlock>("Verdict").Text=="未见异常"&&view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FF62E79C","consistent usage labeled as a limited signal");
+            Verify(view.UI<TextBlock>("Verdict").Text=="未见降智"&&view.UI<TextBlock>("Verdict").Foreground.ToString()=="#FF62E79C","consistent usage labeled as a limited signal");
             var successful=SampleTurn(9);successful.Stats.CheckExit=0;successful.Stats.CheckType="测试";view.Accept(successful);
-            Verify(successful.Result.Verdict=="正常"&&view.UI<TextBlock>("Reason").Text.Contains("命令通过"),"normal after successful check");
+            Verify(successful.Result.Verdict=="正常"&&view.UI<TextBlock>("Verdict").ToolTip.ToString().Contains("命令通过"),"normal after successful check");
             var quota=view.UI<Button>("Quota");
             ClickProjectButton(quota);Render(view,"quota-two");
             Verify((string)quota.Content=="5h余 7%"&&quota.Foreground.ToString()=="#FFFF8087"&&PeriodText(view).Contains("剩余 55%")&&

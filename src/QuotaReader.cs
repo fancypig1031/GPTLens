@@ -75,7 +75,7 @@ namespace Lens {
             return null;
         }
         internal static QuotaState Query(TextWriter input,StreamReader output){
-            input.WriteLine(@"{""id"":1,""method"":""initialize"",""params"":{""clientInfo"":{""name"":""gpt_lens"",""title"":""GPT Lens"",""version"":""3.8.0""}}}");
+            input.WriteLine(@"{""id"":1,""method"":""initialize"",""params"":{""clientInfo"":{""name"":""gpt_lens"",""title"":""GPT Lens"",""version"":""4.4.1""}}}");
             input.Flush();
             if(Receive(output,1)==null)return null;
             input.WriteLine(@"{""method"":""initialized"",""params"":{}}");

@@ -38,14 +38,21 @@ namespace Lens {
         }
     }
     // Incremental UTF-8 reader. Skip tools, reasoning, attachments and oversized lines.
-    internal sealed class TurnReader {
+    internal sealed partial class TurnReader {
+        partial void CheckReplacements(SourceLedger ledger,DateTime at);
         readonly string session;
+        readonly ContextBook book=new ContextBook();
+        readonly QuestionTrail trail=new QuestionTrail();
+        SourceLedger sources=new SourceLedger();
+        readonly LocalDirectives.Memory directions=new LocalDirectives.Memory();
         readonly Action<Observation> emit;
         readonly Action<string,string,string,bool> onRoute;
         readonly QuotaMonitor quota;
         QuotaReceipt pendingUsage;
         string tier="";
         string turn="", config="", prompt="", reply="", effort="",itemId="",project="";
+        string inputText="";
+        bool ambiguousInput;
         bool done=false;
         Identity identity=new Identity();
         DateTime started,pulse;
@@ -60,16 +67,29 @@ namespace Lens {
             return String.Join("\n",values.OfType<Dictionary<string,object>>().Select(x=>x.Str("text"))).Trim();
         }
         void Begin(string id,DateTime at){
-            stats=new Metrics();
-            pendingUsage=null;
+            stats=new Metrics();sources=new SourceLedger();
+            pendingUsage=null;inputText="";ambiguousInput=false;
             turn=id;config=prompt=reply=effort=itemId=project=tier="";done=false;started=pulse=at;identity=new Identity();
         }
         void Publish(DateTime at,bool live,bool partial=false){
             if(turn=="")return;
             stats.Mode=effort;
-            emit(new Observation{Stats=stats.Copy(),Source="Codex",Id=session+"/"+turn,Thread=session,At=at,Pulse=pulse,Live=live,Partial=partial,
+            if(stats.Finished&&!live&&!partial){
+                var request=prompt!=""?prompt:ambiguousInput?"":inputText;
+                stats.Context=trail.Read(turn,at,stats.Workspace,request,stats.Compressed);
+                stats.Terms=book.Read(turn,at,request,reply,stats.Compressed);
+                stats.LocalRules=directions.Read(turn,at,request,stats.Compressed);
+            }
+            ExcerptPair[] pairs=null;
+            if(stats.Finished&&!live&&!partial){
+                pairs=sources.Match(reply,prompt!=""?prompt:ambiguousInput?"":inputText,stats);
+                CheckReplacements(sources,at);
+                sources=new SourceLedger();
+            }
+            emit(new Observation{Cited=pairs,Stats=stats.Copy(),Source="Codex",Id=session+"/"+turn,Thread=session,At=at,Pulse=pulse,Live=live,Partial=partial,
                 Identity=identity.Copy(),TraceKey=TraceIndex.MatchKey(session,turn,itemId),
-                Project=project,Selection=config,Strength=1,Prompt=prompt,Answer=live?"":reply,
+                ProjectRoot=stats.RootHint,ProjectTimes=stats.Finished&&!live&&!partial,Started=started,
+                Project=project,Selection=config,Strength=1,Prompt=prompt!=""?prompt:ambiguousInput?"":inputText,Answer=live?"":reply,
                 Evidence="turn_context.model",Fallback=identity.Fallback,Note=effort!=""?"模式 "+effort:""});
         }
         static string Token(string s){return Regex.IsMatch(s,@"^[\w-]{1,35}$")?s:"";}
@@ -91,7 +111,10 @@ namespace Lens {
             if(header.Contains("\"response_item\"")&&!header.Contains("\"message\""))return;
             if(header.Contains("\"item_completed\"")){
                 string lead=line.Substring(0,Math.Min(550,line.Length));
-                if(!lead.Contains("Message\"")&&(!lead.Contains("\"CommandExecution\"")||line.Length>262144))return;
+                if(!lead.Contains("Message\"")&&!lead.Contains("\"FileChange\"")&&!lead.Contains("\"ContextCompaction\"")&&
+                    (!lead.Contains("\"CommandExecution\"")||line.Length>262144)&&
+                    (!lead.Contains("\"ImageView\"")||line.Length>8192)&&
+                    (!lead.Contains("\"McpToolCall\"")||line.Length>524288||!lead.Contains("search_service.web_run")||!line.Contains("wordlim:")))return;
             }
             var obj=Data.Parse(line);var p=obj.Obj("payload");if(p==null)return;
             DateTime at;
@@ -131,7 +154,7 @@ namespace Lens {
                     string cwd=p.Str("cwd").Trim().TrimEnd('/','\\').Replace('\\','/');
                     project=ProjectName(p.Str("cwd"));
                     if(cwd.Length>=2&&cwd[1]==':')cwd=cwd.ToUpperInvariant();
-                    stats.Workspace=Data.Hash(cwd);
+                    stats.Workspace=Data.Hash(cwd);stats.RootHint=cwd;
                 }
                 if(!done)Publish(started,true);
                 return;
@@ -152,7 +175,12 @@ namespace Lens {
                 else return;
             }
             var item=p.Obj("item");
-            if(kind=="event_msg"&&type=="item_completed"&&item.Str("type")=="CommandExecution"){stats.CheckCommand(item);return;}
+            if(kind=="event_msg"&&type=="item_completed"&&!done&&turn!=""){
+                if(item.Str("type")=="ContextCompaction"){stats.Compressed=true;return;}
+                if(item.Str("type")=="CommandExecution"){stats.CheckCommand(item);return;}
+                if(item.Str("type")=="FileChange"){stats.FileChange(item);return;}
+                if(item.Str("type")=="McpToolCall"||item.Str("type")=="ImageView"){sources.Observe(item,stats.RootHint);return;}
+            }
             if(kind=="event_msg"&&type=="item_completed"&&item.Str("type")=="AgentMessage"&&item.Str("phase")=="final_answer"){
                 itemId=item.Str("id");identity.Fields(item,"最终消息");identity.Fields(item.Obj("metadata"),"消息元数据");
                 identity.Fields(p,"消息完成事件",false);
@@ -162,6 +190,21 @@ namespace Lens {
             }
             if(kind=="event_msg"&&type=="item_completed"&&item.Str("type")=="UserMessage"){prompt=Content(item);WorkIndex.Add(prompt,true);return;}
             if(kind=="event_msg"&&type=="user_message"){prompt=p.Str("message");WorkIndex.Add(prompt,true);return;}
+            if(kind=="response_item"&&type=="message"&&p.Str("role")=="user"){
+                // Some builds emit only a user input_text record. Accept one
+                // unambiguous plain message inside the current open turn.
+                if(done||turn==""||prompt!=""||ambiguousInput||line.Length>131072)return;
+                string link=p.Obj("internal_chat_message_metadata_passthrough").Str("turn_id");
+                if(link!=""&&link!=turn)return;
+                var parts=p.Get("content") as object[];
+                if(parts==null)return;
+                var text=String.Join("\n",parts.OfType<Dictionary<string,object>>().Where(v=>v.Str("type")=="input_text")
+                    .Select(v=>v.Str("text"))).Trim();
+                if(text==""||text.Length>64000||text.StartsWith("<")||
+                    Regex.IsMatch(text,@"^(?:#\s*AGENTS\.md|#\s*Instructions for|You are (?:ChatGPT|Codex)|(?:Developer|System) message:)",RegexOptions.IgnoreCase))return;
+                if(inputText!=""&&inputText!=text){inputText="";ambiguousInput=true;return;}
+                inputText=text;return;
+            }
             if(kind=="response_item"&&p.Str("role")=="assistant")WorkIndex.Add(Content(p),false);
             if(kind=="event_msg"&&type=="item_completed"&&item.Str("type")=="AgentMessage")WorkIndex.Add(Content(item),false);
             if(kind=="event_msg"&&type=="agent_message"&&p.Str("phase")!="commentary"){
@@ -193,7 +236,7 @@ namespace Lens {
                 if(p.Str("last_agent_message")!="")reply=p.Str("last_agent_message");
                 done=true;
                 Publish(at,false,type=="turn_aborted"||p.Get("error")!=null||reply=="");
-                reply=prompt="";
+                reply=prompt=inputText="";
             }
         }
         void BeginUnknown(Dictionary<string,object> p, DateTime at,string msg){
@@ -222,7 +265,7 @@ namespace Lens {
                             byte[] data=Buffer.GetBuffer();
                             string head=Encoding.UTF8.GetString(data,0,(int)Math.Min(440,Buffer.Length));
                             if(head.Contains("\"turn_context\"")||head.Contains("\"event_msg\"")||head.Contains("\"token_usage_record\"")||
-                                (head.Contains("\"response_item\"")&&head.Contains("\"message\"")&&head.Contains("\"assistant\"")))
+                                (head.Contains("\"response_item\"")&&head.Contains("\"message\"")&&(head.Contains("\"assistant\"")||head.Contains("\"user\""))))
                                 Reader.Read(Buffer.Length<=440?head:Encoding.UTF8.GetString(data,0,(int)Buffer.Length));
                         }
                         Buffer.SetLength(0);Skip=false;
@@ -234,6 +277,7 @@ namespace Lens {
         }
     }
     internal sealed class LogSource {
+        internal Action<Report,Observation> CollectLocal;
         public readonly QuotaMonitor Quota=new QuotaMonitor();
         readonly string root;
         readonly Action<Report> output;
@@ -285,6 +329,7 @@ namespace Lens {
                     string session=key.Length>=36&&Guid.TryParseExact(key.Substring(key.Length-36),"D",out sessionId)?sessionId.ToString("D"):Data.Hash(path);
                     tail=new Tail{Reader=new TurnReader(session,o=>{
                         Report rep=Analysis.Evaluate(o);
+                        if(CollectLocal!=null)CollectLocal(rep,o);
                         batch[rep.Id]=rep;
                     },(id,from,to,fallback)=>traces.RecordRoute(session,id,from,to,fallback),Quota)};
                     tails[path]=tail;

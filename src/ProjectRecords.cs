@@ -30,7 +30,7 @@ namespace Lens {
                 if(!onlyWarnings)key+="|"+String.Join(",",Filtered().Where(x=>!x.Live).Select(x=>x.RecordKey));
             }
             if(pane=="details"&&pinnedRecord!=null)
-                key="fixed|"+pinnedRecord.RecordKey+"|"+backSession+"|"+removing+"|"+removeNotice+"|"+lastQuestion;
+                key="fixed|"+pinnedRecord.RecordKey+"|"+backSession+"|"+removing+"|"+removeNotice+"|"+lastQuestion+"|"+expandedRecord;
             if(key!=""&&key==staticPanel&&Object.ReferenceEquals(staticRecord,pinnedRecord))return true;
             staticPanel=key;staticRecord=pinnedRecord;
             string current=TrailKey();
@@ -44,7 +44,7 @@ namespace Lens {
         void CancelRemoval(){removing=removeNotice="";}
         void ResetRecord(){
             CancelRemoval();
-            chosen=backSession="";pinnedRecord=null;trailWarnings=false;trailPage=1;
+            chosen=backSession=expandedRecord="";pinnedRecord=null;trailWarnings=false;trailPage=1;
         }
         void ShowAllWarnings(){
             ResetRecord();onlyWarnings=true;filter="全部";following=renaming="";
@@ -60,7 +60,7 @@ namespace Lens {
         }
         void ShowRecord(Report r,string project){
             CancelRemoval();
-            chosen=r.Id;pinnedRecord=r;backSession=project;
+            expandedRecord="";chosen=r.Id;pinnedRecord=r;backSession=project;
             following=renaming="";pane="details";
             UI<StackPanel>("Drawer").Visibility=Visibility.Visible;
             UI<ScrollViewer>("Scroll").ScrollToTop();Render();
@@ -126,17 +126,17 @@ namespace Lens {
             var grid=new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(recent?87:49)});
             grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(91)});
+            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(105)});
             var t=new TextBlock{Text=recent?r.At.ToString(r.At.Date==DateTime.Today?"HH:mm:ss":"MM/dd HH:mm"):TimeLabel(r.At),
                 ToolTip=r.At.ToString("yyyy/MM/dd HH:mm:ss"),Foreground=muted,FontSize=11.5,FontFamily=new FontFamily("Consolas")};
             grid.Children.Add(t);
             string label=HistoryLabel(r);
             if(recent)label=r.Identity.Best!=null?r.Identity.Best.Value:r.HasRequest&&!r.Mixed?r.Requests.Single:Metrics.TaskName(r.Stats.Kind);
-            var m=new TextBlock{Text=label,ToolTip=label+"\n"+BriefReason(r),Foreground=white,FontSize=12,Margin=new Thickness(0,0,3,0)};
+            var m=new TextBlock{Text=label,ToolTip=label+"\n"+SummaryReason(r),Foreground=white,FontSize=12,Margin=new Thickness(0,0,3,0)};
             Grid.SetColumn(m,1);grid.Children.Add(m);
-            var v=new TextBlock{Text=r.Result.Verdict,Foreground=Tint(r),FontSize=12,TextAlignment=TextAlignment.Right};
+            var v=new TextBlock{Text=CompactHeadline(r),Foreground=Tint(r),FontSize=12,TextAlignment=TextAlignment.Right};
             Grid.SetColumn(v,2);grid.Children.Add(v);b.Content=grid;
-            b.ToolTip=HistoryLabel(r)+" · "+r.At.ToString("MM/dd HH:mm:ss")+"\n"+BriefReason(r);
+            b.ToolTip=HistoryLabel(r)+" · "+r.At.ToString("MM/dd HH:mm:ss")+"\n"+SummaryReason(r);
             if(Warning(r))b.Background=ColorOf("#34252E");
         }
         void DrawRemoval(Report r){
@@ -165,6 +165,7 @@ namespace Lens {
                 if(!archive.RemoveConfirmed(session,key)){
                     removeNotice="删除未保存，原记录已保留。请检查本机存储。";Render();return;
                 }
+                if(local!=null)local.Forget(key);
                 reports.RemoveAll(x=>x.RecordKey==key&&x.SessionKey==session);
                 archive.Refill(session,reports,DateTime.Now);
                 if(backSession!=""&&ProjectHead(session,DateTime.Now)!=null)BackFromRecord();

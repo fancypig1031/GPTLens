@@ -13,7 +13,9 @@ namespace Lens {
         static double Similarity(Sample x,Sample y){
             double p=Proximity(x.Ask,y.Ask,36);
             double n=Proximity(x.Calls,y.Calls,1);
-            return Math.Sqrt(p*n)*(x.Kind==y.Kind?1:.55);
+            int distance=Math.Abs(x.Load-y.Load)+Math.Abs(x.Tools-y.Tools);
+            if(x.Context>=0&&y.Context>=0)distance+=Math.Abs(x.Context-y.Context);
+            return Math.Sqrt(p*n)*(x.Kind==y.Kind?1:.55)/(1+.35*distance);
         }
         static double HistoryConfidence(Sample x,List<Sample> peers){
             if(peers.Count==0)return 0;
@@ -44,6 +46,13 @@ namespace Lens {
         internal static void Calculate(Report r,Sample x,Decision d,List<Sample> checks){
             if(r.Live||r.Partial)return;
             var peers=d.Peers;
+            // Repeated arithmetic/format checks already have their own
+            // identity. Their token trace must not re-enter as extra support.
+            if((r.Pass+r.Fail>0||x.Test>=0)&&x.TaskKey!=""){
+                var seen=new HashSet<string>();
+                TaskSignals.Unique(x,seen);
+                peers=peers.Where(y=>!y.Ineligible&&!String.IsNullOrEmpty(y.TaskKey)&&TaskSignals.Unique(y,seen)).ToList();
+            }
             var history=HistoryConfidence(x,peers);
             double coverage=new[]{x.Reason,x.Output,x.First,x.Speed,x.Visible}.Count(v=>v>=0)/5.0;
             bool verified=r.Pass+r.Fail>0;
@@ -54,20 +63,19 @@ namespace Lens {
             double depth=verified?Math.Sqrt(r.Pass+r.Fail):0;
             double direct=r.FormatOnly?.12:verified?1-Math.Exp(-depth/2):0;
             if(x.Series=="rule/language"||x.Series=="rule/limit")direct*=.5;
-            double command=r.Stats.CheckExit<0?0:r.Stats.CheckType=="测试"?.28:
+            double command=r.Stats.CheckExit<0?0:x.Work!=null&&x.Work.Conflicts>0?.08:
+                r.Stats.CheckType=="测试"?(x.Work!=null&&x.Work.Reported>0?.36:.28):
                 r.Stats.CheckType=="构建"?.18:r.Stats.CheckType=="静态检查"?.14:.10;
-            double independent=Math.Max(Math.Max(direct,command),invalid?.12:0);
+            d.Parts.Rule=direct;
+            d.Parts.Command=command;
+            d.Parts.Abnormal=invalid;
             var recent=checks.Where(v=>v.Key!=x.Key&&v.Series==x.Series&&x.Outcome>=0).Take(9).ToList();
             double effective=recent.Sum(v=>Math.Pow(.5,(x.Time-v.Time)/(7.0*TimeSpan.TicksPerDay)));
             double consistency=recent.Count==0?0:recent.Take(2).Average(v=>1-Math.Abs(v.Outcome-x.Outcome)/5.0);
             double priorPart=(1-Math.Exp(-effective/4))*(.3+.7*consistency)*(command>0&&direct==0?.25:.82);
             double historyPart=peers.Count<5?0:.28*history*coverage;
-            var parts=new List<string>();
-            if(independent>0)parts.Add(direct>0?"本条核验":command>0?"命令结果":"文本异常");
-            if(priorPart>0)parts.Add(recent.Count+" 次同类核验");
-            if(historyPart>0)parts.Add(peers.Count+" 条同类用量（弱）");
-            d.Reliability=Points(Merge(independent,priorPart,historyPart));
-            d.SupportText=parts.Count==0?"缺少独立能力证据":String.Join(" · ",parts);
+            d.Parts.Prior=priorPart;
+            d.Parts.Usage=historyPart;
             var reasons=new List<string>();
             double error=r.Fail==0?0:r.FormatOnly?.31:x.Test>=0?.20+.64*r.Fail/5.0:.48;
             if(error>0)reasons.Add(r.FormatOnly?"格式失败":"本条校验失分");
@@ -82,6 +90,8 @@ namespace Lens {
             // A timing outlier can only corroborate a joint deficit, never create one.
             if(joint>0)joint=Clamp(joint*(1+.12*share+.05*timing));
             double deviation=joint*(.26+.36*history);
+            // Resource variation cannot outweigh a successful observable check.
+            if(error==0&&(verified||command>0))deviation=0;
             if(deviation>.02)reasons.Add("推理与输出同时偏低");
             if(deviation>.02&&share>.5)reasons.Add("推理占比也偏低");
             if(deviation>.02&&timing>.5)reasons.Add("耗时偏离（弱参考）");
@@ -106,6 +116,15 @@ namespace Lens {
             if(!enough){d.RiskText="缺少可直接验证的结果，未计算能力风险。";return;}
             d.Risk=Points(Merge(error,Math.Max(deviation,relative),repeated));
             d.RiskText=reasons.Count==0?"可检查的指标正常。":"风险依据  ·  "+String.Join("、",reasons);
+            if(!verified&&!invalid&&r.Stats.CheckExit<0&&d.Risk>0){
+                // A numerical deviation is useful for diagnosis, not enough
+                // to file a warning in the user's permanent incident archive.
+                if(!r.Fallback&&!r.Mixed&&!r.RequestDiff&&!r.Identity.Conflict&&d.Verdict!="疑似降档"){
+                    if(d.Verdict=="需要复核")d.Tone="neutral";
+                    else d.Set("用量波动","推理与输出偏低，未发现可核验错误","neutral");
+                }
+                return;
+            }
             if(d.Risk>=60)d.Tone="alert";
             else if(d.Risk>=30&&d.Tone!="alert")d.Tone="warn";
         }

@@ -16,7 +16,9 @@ namespace Lens {
         public volatile string Failure="";
         long last;
         public bool Connected {get{return DateTime.UtcNow.Ticks-Interlocked.Read(ref last)<TimeSpan.FromSeconds(40).Ticks;}}
-        public WebSource(Action<Report> callback){emit=callback;}
+        readonly int port;
+        internal volatile int BoundPort;
+        public WebSource(Action<Report> callback,int port=38761){emit=callback;this.port=port;BoundPort=port;}
         static readonly Dictionary<string,string> Reasons=new Dictionary<string,string>{
             {"none","未发现可自动核对的要求。开放式回答需人工判断。"},
             {"partial","内容不完整或过长，跳过校验。"},
@@ -43,6 +45,9 @@ namespace Lens {
                 r.Detail="已收到完成消息的元数据，尚未读取到可校验正文。";
                 return r;
             }
+            int length=(int)Math.Max(0,Math.Min(64001,Metrics.Num(data,"chars")));
+            var criteria=TaskCriteria.FromWeb(data.Get("criteria"),length);
+            if(Reasons.ContainsKey(check)||Standards.Messages.ContainsKey(check))check=TaskCriteria.Resolve(check,criteria);
             string detail;
             if(Reasons.TryGetValue(check,out detail)||Standards.Messages.TryGetValue(check,out detail)){
                 r.Stats.Rule=check.Split('_')[0];
@@ -62,7 +67,26 @@ namespace Lens {
             }else return null;
             r.Detail=r.Detail.Replace(Reasons["none"],detail);
             r.Stats.Question=(int)Math.Max(0,Math.Min(64001,Metrics.Num(data,"ask")));
-            r.Stats.Chars=(int)Math.Max(0,Math.Min(64001,Metrics.Num(data,"chars")));
+            r.Stats.Chars=length;
+            if(!r.Partial&&length>0&&length<=64000){
+                r.Stats.Facts=FactReading.FromWeb(data.Get("facts"),length,r.Stats.Question);
+                if(r.TestScore<0)r.Stats.Checks=AnswerChecks.FromWeb(data.Get("review"),length,r.Stats.Question);
+                var link=data.Str("pair");
+                if(Regex.IsMatch(link,@"\A[a-f0-9]{24}\z")&&r.Stats.Question>0)r.WebLink=link.ToUpperInvariant();
+            }
+            r.Stats.Terms=r.Partial?null:ContextBook.Decode(data.Get("terms"));
+            r.Stats.Criteria=r.Partial?null:criteria;
+            r.Stats.FreshMessage=!r.Partial&&true.Equals(data.Get("fresh"));
+            r.Stats.Profile=r.Partial?null:ReplyProfile.FromWeb(data.Get("profile"),r.Stats.Chars);
+            string digest=data.Str("taskKey");
+            r.Stats.TaskKey=!r.Partial&&r.Stats.Question>0&&Regex.IsMatch(digest,@"\A[a-fA-F0-9]{24}\z")?digest.ToUpperInvariant():"";
+            int steps=data.Get("steps") is int?(int)data.Get("steps"):0;
+            r.Stats.Steps=steps>=0&&steps<=8?steps:0;
+            int label=data.Get("feedback") is int?(int)data.Get("feedback"):0;
+            r.Stats.Feedback=r.Stats.FreshMessage&&r.Stats.TaskKey!=""&&label>=-1&&label<=2?label:0;
+            r.Stats.FollowUp=!r.Partial&&(r.Stats.Feedback<0||!data.ContainsKey("feedback")&&true.Equals(data.Get("correction")));
+            // Version 3.2 screened locally but never sent a text profile.
+            r.Stats.LegacyScreen=check=="none"&&!data.ContainsKey("profile")&&r.Stats.Chars>=12&&r.Stats.Chars<=64000&&r.Stats.Question>0;
             var task=data.Str("task");
             r.Stats.Kind=r.TestScore>=0?"test":r.Pass+r.Fail>0?"check":
                 new[]{"question","code","write","analysis","other"}.Contains(task)?task:"unknown";
@@ -90,7 +114,7 @@ namespace Lens {
             byte[] buffer=new byte[length];int read=0;
             while(read<length){int count=stream.Read(buffer,read,length-read);if(count<=0)return 400;read+=count;}
             if(!headers.TryGetValue("Origin",out origin)||origin!=Origin||
-               !headers.TryGetValue("Host",out host)||host!="127.0.0.1:38761"||
+               !headers.TryGetValue("Host",out host)||host!="127.0.0.1:"+BoundPort||
                !headers.TryGetValue("X-Lens",out tag)||tag!="1"||
                !headers.TryGetValue("Content-Type",out ctype)||ctype!="application/json")return 403;
             var data=Data.Parse(Encoding.UTF8.GetString(buffer));
@@ -102,9 +126,10 @@ namespace Lens {
         }
         public void Run(){
             while(true){
-                var listener=new TcpListener(IPAddress.Loopback,38761);
+                var listener=new TcpListener(IPAddress.Loopback,port);
                 try{
                     listener.ExclusiveAddressUse=true;listener.Start(12);Failure="";
+                    BoundPort=((IPEndPoint)listener.LocalEndpoint).Port;
                     while(true){
                         using(var client=listener.AcceptTcpClient()){
                             try{
@@ -117,7 +142,7 @@ namespace Lens {
                             }catch{}
                         }
                     }
-                }catch(SocketException){Failure="端口 38761 不可用";}finally{listener.Stop();}
+                }catch(SocketException){Failure="端口 "+port+" 不可用";}finally{listener.Stop();}
                 Thread.Sleep(10000);
             }
         }

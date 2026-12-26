@@ -18,6 +18,30 @@ namespace Lens {
             @"node(?:\.exe)?\s+(?:--check|-c|--test|tests?[\\/][\w./\\\-]+\.[cm]?js)|"+
             @"tsc\s+--noEmit|ruff\s+check|eslint|vitest|ctest|build\.ps1(?:\s+-Test)?|LensTests\.exe))"+
             @"(?<args>(?:[ \t]+[\w.\-/:=,@+\\]+)*)[ \t]*;?\s*\z");
+        // A wrapper can redirect or format the test runner's stdout and mask
+        // its exit status. Require an invocation AND an attributable report.
+        static readonly Regex Invocation=Pattern(
+            @"(?:\A|;|&&|\n|\{(?=[ \t]*&))[ \t]*(?:&[ \t]*)?(?:['""]?(?:[\w.:/\\\-]+[/\\])?"+
+            @"(?<tool>LensTests\.exe|build\.ps1[ \t]+-Test|(?:python3?|py)(?:\.exe)?[ \t]+-m[ \t]+(?:pytest|unittest)|pytest(?:\.exe)?|dotnet[ \t]+test|cargo[ \t]+test|node[ \t]+--test|(?:npx[ \t]+)?vitest|(?:npm|yarn|pnpm)(?:\.cmd)?[ \t]+(?:run[ \t]+)?test))['""]?(?=[ \t;\r\n|}]|$)(?<args>[^;\r\n|}]{0,512})");
+        static readonly Regex Replay=Pattern(@"(?im)(?:^|[;\r\n|&])[ \t]*(?:Get-Content|Write-Output|Write-Host|cat|echo|type|GC|Select-String)[ \t]+.*(?:PASS |fail|test|log|\.txt|\.out)");
+        static bool Wrapped(Metrics metrics,string command,string output,int code){
+            var starts=Invocation.Matches(command);
+            if(starts.Count!=1||Replay.IsMatch(command))return false;
+            var hit=starts[0];var tool=hit.Groups["tool"].Value.ToLowerInvariant();
+            var args=hit.Groups["args"].Value.Trim();
+            if(RunEvidence.Preview(args))return false;
+            var result=RunEvidence.Inspect(tool,args,"测试",output,code);
+            bool crash=RunEvidence.IsCrash(tool,output);
+            if(!crash&&(!result.Reported||result.NoRun))return false;
+            if(code!=0&&!crash&&result.Failed==0)return false;
+            string sig=Data.Hash(tool+" "+args.ToLowerInvariant());
+            metrics.SetCheck("测试",sig,code,4,DirectoryHint(command.Substring(0,hit.Index)),tool,args);
+            return true;
+        }
+        static readonly Regex ChangeDir=Pattern(
+            @"(?:\A|;|&&|\n)[ \t]*(?:Set-Location|cd|chdir|sl|Push-Location|Pop-Location|pushd|popd)\b");
+        static readonly Regex LiteralDir=Pattern(
+            @"(?:\A|;|&&|\n)[ \t]*(?:Set-Location|cd|chdir|sl)[ \t]+(?:-(?:literal)?path[ \t]+)?(?:'(?<path>[^'\r\n]+)'|""(?<path>[^""\r\n\x60$]+)""|(?<path>[\w:./\\-]+))[ \t]*(?=;|&&|\n|\z)");
         static readonly Regex Validation=Pattern(
             @"(?:\A|;|\n)\s*if\s*\((?<rule>[^\r\n;'""#{}]{1,200})\)\s*\{\s*throw\s+['""]");
         static readonly Regex Condition=Pattern(
@@ -39,6 +63,7 @@ namespace Lens {
             int code=(int)item.Get("exit_code")==0?0:1;
             try{
                 command=command.Trim();
+                if(code==0)metrics.ObserveFiles(command,item.Str("aggregated_output"));
                 bool multi=command.Contains("@'")||command.Contains("@\"");
                 if(multi){
                     // Only direct input to the interpreter with a top-level
@@ -50,8 +75,12 @@ namespace Lens {
                 }
                 var runner=Runner.Match(command);
                 if(runner.Success){
-                    Result(metrics,runner,code);return;
+                    // A short-circuited chain can exit before the identified
+                    // command starts. Never assign that failure to the suite.
+                    if(code!=0&&runner.Index>0&&runner.Value.StartsWith("&&"))return;
+                    Result(metrics,runner,code,command.Substring(0,runner.Index));return;
                 }
+                if(Wrapped(metrics,command,item.Str("aggregated_output"),code))return;
                 if(command.IndexOf("$LASTEXITCODE",StringComparison.OrdinalIgnoreCase)>=0){
                     // In a chain, an explicit checked exit plus overall success
                     // is evidence that this step passed. A failed wrapper does
@@ -61,7 +90,7 @@ namespace Lens {
                         for(int i=1;i<lines.Length;i++){
                             if(!CheckedExit.IsMatch(lines[i]))continue;
                             var test=Runner.Match(lines[i-1].Trim());
-                            if(test.Success)Result(metrics,test,0);
+                            if(test.Success)Result(metrics,test,0,String.Join(";",lines.Take(i-1)),false);
                         }
                     }
                 }
@@ -75,13 +104,34 @@ namespace Lens {
                 }
             }catch(RegexMatchTimeoutException){}
         }
-        static void Result(Metrics metrics,Match match,int status){
+        internal static string Signature(string request,out string kind){
+            kind="";
+            string text=request.Trim(' ',(char)96,'"','\'','「','」','“','”');
+            var match=Runner.Match(text);
+            if(!match.Success||match.Index!=0)return "";
+            return Signature(match,out kind);
+        }
+        static string Signature(Match match,out string kind){
             string tool=match.Groups["tool"].Value.ToLowerInvariant();
             string args=match.Groups["args"].Value.Trim().ToLowerInvariant();
-            string kind=tool.EndsWith("build")||tool=="build.ps1"?"构建":
+            kind=tool.EndsWith("build")||tool=="build.ps1"?"构建":
                 Regex.IsMatch(tool,@"(?:--check| -c$|py_compile|compileall|lint|typecheck|tsc |ruff |cargo check)")?"静态检查":"测试";
-            string key=Data.Hash(tool+" "+args);
-            metrics.SetCheck(kind,key,status,kind=="测试"?4:kind=="构建"?3:2);
+            return Data.Hash(tool+" "+args);
+        }
+        internal static string DirectoryHint(string prefix){
+            var changes=ChangeDir.Matches(prefix);
+            if(changes.Count==0)return "";
+            var target=LiteralDir.Match(prefix);
+            if(changes.Count!=1||!target.Success)return "?";
+            var raw=target.Groups["path"].Value;
+            if(raw==".")return "";
+            var path=TaskProof.Normal(raw);
+            return path==""||path.StartsWith("~")||path.Contains("*")||path.Contains("?")?"?":path;
+        }
+        static void Result(Metrics metrics,Match match,int status,string prefix,bool parseSummary=true){
+            string kind;
+            string key=Signature(match,out kind);
+            metrics.SetCheck(kind,key,status,kind=="测试"?4:kind=="构建"?3:2,DirectoryHint(prefix),match.Groups["tool"].Value,match.Groups["args"].Value,parseSummary);
         }
     }
 }

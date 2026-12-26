@@ -49,7 +49,7 @@ namespace Lens {
                 ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;
             var request=(HttpWebRequest)WebRequest.Create(url);
             request.AllowAutoRedirect=false;request.UseDefaultCredentials=false;
-            request.UserAgent="GPTLens-public-samples/3.8";
+            request.UserAgent="GPTLens-public-samples/4.4";
             request.Accept="application/vnd.github+json";
             request.AutomaticDecompression=DecompressionMethods.GZip|DecompressionMethods.Deflate;
             request.Timeout=10000;request.ReadWriteTimeout=9000;

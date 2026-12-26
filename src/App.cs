@@ -14,8 +14,8 @@ using System.Diagnostics;
 using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("GPT Lens")]
-[assembly: AssemblyVersion("3.8.0.0")]
-[assembly: AssemblyFileVersion("3.8.0.0")]
+[assembly: AssemblyVersion("4.4.1.0")]
+[assembly: AssemblyFileVersion("4.4.1.0")]
 
 namespace Lens {
     internal partial class LensApp {
@@ -46,7 +46,7 @@ namespace Lens {
         void Bind(string name,Action action){Btn(name).Click+=delegate{action();};}
         StackPanel panel {get{return UI<StackPanel>("Panel");}}
         static void Worker(ThreadStart a){new Thread(a){IsBackground=true}.Start();}
-        public LensApp(bool test,QuotaMonitor monitor=null,CodexBinding testBinding=null,ProjectArchive testArchive=null){
+        public LensApp(bool test,QuotaMonitor monitor=null,CodexBinding testBinding=null,ProjectArchive testArchive=null,bool localOnly=false){
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Lens.xaml"))window=(Window)XamlReader.Load(stream);
             string home=Environment.GetEnvironmentVariable("CODEX_HOME");
             if(String.IsNullOrEmpty(home))home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
@@ -62,10 +62,16 @@ namespace Lens {
             Bind("SkipBinding",()=>{if(binding!=null)binding.Dismiss();bindingError="";Render();});
             logs=new LogSource(Path.Combine(home,"sessions"),Queue,test?null:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GPTLens","receipts-v31.dat"),requests);
             quotaMonitor=monitor??logs.Quota;
-            offline=test;
+            offline=test||localOnly;
+            strictLocal=localOnly;
             peerCache=new PeerCache(test?null:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GPTLens","public-quota-v1.json"),DateTime.UtcNow);
             web=new WebSource(Queue);
             screen=new ScreenSource(Queue,()=>web.Connected);
+            if(!test){
+                local=new LocalMonitor(ModelPack.DefaultRoot,PostLocal,offline:localOnly);
+                logs.CollectLocal=local.Capture;
+                screen.Local=local;
+            }
             UI<Border>("Summary").MouseLeftButtonUp+=delegate{Open("details");};
             Bind("Hide",()=>window.Hide());
             Bind("Pause",TogglePause);Bind("Mini",ToggleMini);
@@ -100,11 +106,12 @@ namespace Lens {
                 else if(window.IsVisible)UpdateQuota(DateTime.Now,false);
             };
             window.Left=SystemParameters.WorkArea.Right-390;window.Top=SystemParameters.WorkArea.Top+62;
-            window.Closing+=delegate{archive.Flush(DateTime.Now);CancelPeers();if(tray!=null){tray.Visible=false;tray.Dispose();}};
+            window.Closing+=delegate{if(local!=null)local.Dispose();archive.Flush(DateTime.Now);CancelPeers();if(tray!=null){tray.Visible=false;tray.Dispose();}};
             window.StateChanged+=delegate{if(window.WindowState==WindowState.Minimized){window.Hide();window.WindowState=WindowState.Normal;}};
             Render();
             if(test)return;
             if(File.Exists(Path.Combine(requests.DirectoryName,"paused")))TogglePause();
+            local.Start();
             Tray();
             var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
             timer.Tick+=delegate{
@@ -126,7 +133,7 @@ namespace Lens {
             Worker(logs.Run);Worker(web.Run);Worker(screen.Run);
         }
         void Tray(){
-            tray=new Forms.NotifyIcon{Text="GPT Lens 3.8 · 双击显示 / 隐藏",Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location)};
+            tray=new Forms.NotifyIcon{Text="GPT Lens 4.4 · 双击显示 / 隐藏",Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location)};
             var menu=new Forms.ContextMenuStrip();
             menu.Items.Add("显示 / 隐藏",null,delegate{ShowHide();});
             menu.Items.Add("暂停 / 继续监测",null,delegate{TogglePause();});
@@ -149,6 +156,7 @@ namespace Lens {
         }
         void TogglePause(){
             paused=!paused;
+            if(local!=null)local.Pause(paused);
             if(paused){CancelPeers();exclusive="";}
             if(requests!=null)try{requests.Pause(paused);}catch{setupNotice="无法切换请求记录。请在 Codex 中停用 GPT Lens 钩子。";}
             web.Enabled=logs.Enabled=screen.Enabled=screen.Web=!paused;
@@ -183,7 +191,7 @@ namespace Lens {
         public void Accept(Report r){Accept(r,true);}
         void Accept(Report r,bool render){
             r.IndexKeys();
-            if(archive.Deleted(r))return;
+            if(archive.Deleted(r)){if(local!=null)local.Forget(r.RecordKey);return;}
             var old=reports.Find(x=>x.Id==r.Id&&x.Source==r.Source);
             if(old!=null){
                 if(!old.Live&&r.Live)return;
@@ -201,7 +209,9 @@ namespace Lens {
             Analysis.Compare(r,reports.FirstOrDefault(prev=>prev.Id!=r.Id&&prev.Source==r.Source&&prev.Thread==r.Thread&&prev.At<=r.At&&prev.Strength>=2&&!prev.Live));
             if(binding!=null&&binding.Received(r)){confirmedUntil=DateTime.UtcNow.AddSeconds(5);bindingError="";}
             fresh.See(r);
+            if(local!=null)local.Attach(r);
             baseline.Review(r);
+            Revisit(r,old);
             archive.Observe(r);
             if(render)archive.Flush(DateTime.Now);
             reports.Add(r);reports.Sort((a,b)=>b.At.CompareTo(a.At));
@@ -209,9 +219,28 @@ namespace Lens {
             if(chosen!=""&&pinnedRecord==null&&!reports.Any(x=>x.Id==chosen))chosen="";
             if(render)Render();
         }
+        // Feed later user/user-authorized retest outcomes into the old
+        // display entry only. The chronological baseline never sees them early.
+        void Revisit(Report r,Report old){
+            if(!Judgment.Complete(r))return;
+            string target=r.Result.FeedbackFor;
+            string previous=old==null?"":old.Result.FeedbackFor;
+            if(target!=""||previous!=""){
+                var data=reports.Concat(new[]{r}).ToArray();
+                foreach(var item in reports.Where(x=>x.SessionKey==r.SessionKey)){
+                    string key=Data.Hash(item.Id);
+                    if((key==target||key==previous)&&!archive.Deleted(item)&&Outcome.Refresh(item,data)){
+                        archive.Observe(item);
+                        if(pinnedRecord!=null&&pinnedRecord.RecordKey==item.RecordKey&&
+                           (!Warning(pinnedRecord)||Warning(item))){pinnedRecord=item;staticPanel="";}
+                    }
+                }
+            }
+            Outcome.Refresh(r,reports);
+        }
         List<Report> Filtered(){return reports.Where(r=>filter=="全部"||r.Source==filter).ToList();}
         internal static bool Warning(Report r){
-            return r.Result.Tone=="alert"||r.Result.Tone=="warn"||r.Result.Verdict=="确认降智"||r.Result.Verdict=="疑似降智";
+            return r.Result.Tone=="alert"||r.Result.Tone=="warn"||r.Result.Signals.Reviewed<0||Suspect(r);
         }
         Report Current(){
             var data=Filtered();
@@ -225,45 +254,52 @@ namespace Lens {
             }
             return data.FirstOrDefault(x=>!Stale(x,now));
         }
+        // Old archive entries hold the original diagnostic in Verdict.
+        // Every surface shares the same two outcomes for a complete answer.
+        internal static bool Suspect(Report r){
+            return r.Result.Suspect||r.Result.Verdict=="确认降智"||r.Result.Verdict=="疑似降智";
+        }
+        internal static string Headline(Report r){
+            if(r==null)return "等待首条回复";
+            if(r.Live)return Stale(r,DateTime.Now)?"等待更新":"正在生成";
+            if(r.Partial)return "回复中断";
+            if(r.Source=="Codex"&&!r.Stats.Finished)return "正在生成";
+            if(!Judgment.Complete(r))return "等待正文";
+            return Suspect(r)?"疑似降智":"未见降智";
+        }
+        static string CompactHeadline(Report r){
+            return Headline(r)+(Judgment.Complete(r)&&r.Result.Reliability>=0?"  "+r.Result.Level:"");
+        }
         static Brush Tint(Report r){
-            if(Warning(r)||r.Result.Verdict=="确认降智"||r.Result.Verdict=="疑似降智")return danger;
-            if(r.Live||r.Partial)return muted;
-            if(r.Result.Tone=="ok"||r.Result.Verdict=="未见异常"||r.Result.Verdict=="正常")return mint;
-            return white;
+            return !Judgment.Complete(r)?muted:Suspect(r)?danger:mint;
         }
         static string Src(Report r){return r.Source=="网页"?"ChatGPT 网页":r.Source=="桌面"?"ChatGPT 桌面":r.Source;}
         void Render(){
             var r=Current();
-            var color=r==null?muted:Tint(r);
-            var text=r==null?"等待首条回复":r.Live&&Stale(r,DateTime.Now)?"等待更新":r.Result.Verdict;
+            var color=Tint(r);
+            var text=Headline(r);
+            bool scored=Judgment.Complete(r)&&r.Result.Reliability>=0;
             RenderProjects(r);
             ShowBinding();
             Txt("Brand").Text=small?text:"GPT Lens";
             Txt("Brand").MaxWidth=small?104:98;
-            Txt("Brand").ToolTip=text;
+            Txt("Brand").ToolTip=scored?CompactHeadline(r)+"\n"+r.Result.SupportText:text;
             Txt("Brand").Foreground=small?color:white;
-            Txt("State").MaxWidth=small?45:95;
-            Txt("State").Text=paused?"已暂停":archive.Status!=""?"存档异常":small&&r!=null?r.Source:chosen!=""?"查看历史":following!=""?"跟随项目":filter=="全部"?"监测中":filter;
-            Txt("State").ToolTip=archive.Status==""?null:archive.Status;
+            Txt("State").MaxWidth=small?85:95;
+            Txt("State").Text=paused?"已暂停":archive.Status!=""?"存档异常":small&&scored?"置信度 "+r.Result.Level:small&&r!=null?r.Source:chosen!=""?"查看历史":following!=""?"跟随项目":filter=="全部"?"监测中":filter;
+            Txt("State").ToolTip=archive.Status!=""?archive.Status:small&&scored?"置信度 "+r.Result.Level+"\n"+r.Result.SupportText:null;
             Txt("State").Foreground=archive.Status==""?muted:danger;
-            UI<System.Windows.Shapes.Ellipse>("Lamp").Fill=paused?muted:mint;
+            UI<System.Windows.Shapes.Ellipse>("Lamp").Fill=paused?muted:small&&r!=null?color:mint;
             Txt("Source").Text=r==null?"本机":SourceTitle(r);
-            Txt("Source").MaxWidth=r!=null&&r.At.Date==DateTime.Today?137:116;
+            Txt("Source").MaxWidth=r!=null&&r.At.Date==DateTime.Today?226:201;
             Txt("Source").ToolTip=Txt("Source").Text;
-            Txt("Type").Text=r==null?"个人基线":r.Live?"等待完成":r.Result.Reliability>=0?"能力置信度 "+r.Result.Level:"";
-            Txt("Type").ToolTip=r==null||r.Live?null:r.Result.SupportText+"\n只衡量能力判断的证据强度，不是后台更换模型的概率。";
-            bool scored=r!=null&&!r.Live&&!r.Partial&&r.Result.Risk>=0;
-            Txt("RiskScore").Text=scored?"风险 "+r.Result.Score:"";
-            Txt("RiskScore").Visibility=scored?Visibility.Visible:Visibility.Collapsed;
-            Txt("RiskScore").Foreground=r==null||r.Result.Risk<0?muted:color;
-            Txt("RiskScore").ToolTip=!scored?null:r.Result.RiskText+"\n风险分和置信度是两项不同的证据评分。";
+            Txt("Type").Text=scored?"置信度  "+r.Result.Level:"";
+            Txt("Type").ToolTip=scored?r.Result.SupportText+"\n分数表示判断依据的强弱，不能当作后台降档概率。":null;
             Txt("Time").Text=r==null?"":r.At.ToString(r.At.Date==DateTime.Today?"HH:mm:ss":"MM/dd HH:mm");
             Txt("Verdict").Text=text;Txt("Verdict").Foreground=color;
-            Txt("ModelState").Text=r==null?"":ModelSummary(r);
-            Txt("ModelState").Visibility=r==null||Txt("ModelState").Text==""||r.Source=="手动"||
-                !scored&&!r.Live&&!Warning(r)&&r.Identity.Best==null&&!r.HasRequest&&r.Selection==""?Visibility.Collapsed:Visibility.Visible;
-            Txt("ModelState").Foreground=r==null?muted:ModelTint(r);
-            Txt("Reason").Text=r==null?"打开对话，或点击齿轮检查连接":BriefReason(r);
+            Txt("Reason").Text=r==null?"打开对话，或点击齿轮检查连接":"";
+            Txt("Reason").Visibility=r==null?Visibility.Visible:Visibility.Collapsed;
+            Txt("Verdict").ToolTip=r==null?null:SummaryReason(r);
             Btn("History").Content="最近  "+Filtered().Count(v=>!v.Live);
             Btn("History").ToolTip="最近记录及所有保留的异常";
             foreach(var button in new[]{"History","Details","Settings"})Btn(button).Foreground=pane==button.ToLowerInvariant()?mint:muted;
@@ -275,6 +311,7 @@ namespace Lens {
             if(name=="settings"&&binding!=null)binding.Inspect();
             if(name=="quota"&&!QuotaSubpage)chosenPeriod=0;
             pane=pane==name?"":name;
+            expandedRecord="";
             UI<StackPanel>("Drawer").Visibility=pane==""?Visibility.Collapsed:Visibility.Visible;
             UI<ScrollViewer>("Scroll").ScrollToTop();Render();
         }
@@ -290,7 +327,7 @@ namespace Lens {
         }
         void DrawPanel(){
             if(SameQuotaPanel()||PrepareRecords())return;
-            Txt("DrawerTitle").Text=pane=="history"?"最近记录":pane=="details"?"本条详情":pane=="quota"?"ChatGPT 额度":"连接与设置 · 3.8";
+            Txt("DrawerTitle").Text=pane=="history"?"最近记录":pane=="details"?"本条详情":pane=="quota"?"ChatGPT 额度":"连接与设置 · 4.4";
             Btn("RefreshQuota").Visibility=pane=="quota"?Visibility.Visible:Visibility.Collapsed;
             Btn("Samples").Visibility=pane=="quota"?Visibility.Visible:Visibility.Collapsed;
             Btn("BackToQuota").Visibility=QuotaSubpage?Visibility.Visible:Visibility.Collapsed;
@@ -340,6 +377,7 @@ namespace Lens {
                 LiveCoverage.SinceFirstReceipt(all);
         }
         void RefreshStatus(){
+            if(localStatus!=null&&local!=null)localStatus.Text=local.Status;
             refresh=DateTime.Now;coverage.Text="最近记录  ·  "+filter+"\n"+Coverage();newStatus.Text=fresh.Summary();
             counts.Text="个人基线 · "+baseline.Total+" 条   /   Codex "+baseline.Count("Codex")+"，桌面 "+baseline.Count("桌面")+"，网页 "+baseline.Count("网页");
             webStatus.Text="网页  ·  "+(paused?"已暂停":web.Connected?"扩展已连接":web.Failure!=""?web.Failure:"未连接扩展 / "+screen.BrowserStatus);
@@ -347,6 +385,7 @@ namespace Lens {
             logStatus.Text="Codex  ·  "+(paused?"已暂停":logs.Status+" / "+logs.TraceStatus);
         }
         void Settings(){
+            LocalPanel();
             newStatus=Line("",mint);
             HookPanel();
             if(archive.Status!="")Line(archive.Status,danger);
@@ -360,7 +399,7 @@ namespace Lens {
             });
             var row=new StackPanel{Orientation=Orientation.Horizontal};panel.Children.Add(row);
             ActionButton(window.Topmost?"取消置顶":"恢复置顶",()=>{window.Topmost=!window.Topmost;Render();},row);
-            ActionButton("清空最近",()=>{reports.Clear();fresh.Reset();ResetRecord();following=renaming="";Render();},row);
+            ActionButton("清空最近",()=>{if(local!=null)local.Clear();reports.Clear();fresh.Reset();ResetRecord();following=renaming="";Render();},row);
             ActionButton("退出程序",()=>window.Close(),row);
             Line("清空最近只清除本次普通列表。近 7 天的项目和单独保存的异常不受影响。");
             if(baseline.Storage!="")Line(baseline.Storage,danger);
@@ -370,13 +409,15 @@ namespace Lens {
     }
 
     static class Program {
-        [STAThread]public static void Main(){
+        [STAThread]public static void Main(string[] args){
+            if(LocalChild.IsChild(args)){LocalChild.Serve(args[0]==LocalChild.FullArg);return;}
             bool first;
             using(var mutex=new Mutex(true,@"Local\GPTLens_Desktop_v1",out first))
             using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\GPTLens_Show_v1")){
                 if(!first){signal.Set();return;}
                 var app=new Application();
-                var lens=new LensApp(false);
+                bool localOnly=args.Contains("--local-only")||File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"local-only.flag"));
+                var lens=new LensApp(false,localOnly:localOnly);
                 var registration=ThreadPool.RegisterWaitForSingleObject(signal,(s,t)=>app.Dispatcher.BeginInvoke(new Action(lens.Show)),null,-1,false);
                 app.Run(lens.window);registration.Unregister(null);
             }

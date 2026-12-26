@@ -26,11 +26,15 @@ namespace Lens {
         // free-form notes and baseline samples. Dates use UTC ticks.
         internal sealed class Item {
             public string Key,Source,Project,Selection,From,To,Requested,Title,Reason,Tone,Trend,TrendNote,Support,RiskText;
-            public bool Decline;
+            public bool Decline,Suspect;
+            public string Basis;
             public bool Routed,Fallback,MetadataOnly,FormatOnly;
             public int Risk,Reliability,Count,Test;
             public long Time;
             public Metrics Stats;
+            public BehaviorReading Behavior;
+            public Verification Audit;
+            public SignalReading Signals;
             public RequestRecord Requests;
             public Identity.Hint[] Hints;
             public Item(){}
@@ -38,6 +42,8 @@ namespace Lens {
                 Key=r.RecordKey;Source=r.Source;Project=r.Project??"";Selection=r.Selection;
                 Time=r.At.ToUniversalTime().Ticks;
                 Stats=r.Stats.Copy();
+                Behavior=r.Result.Behavior;Audit=r.Result.Audit;Signals=r.Result.Signals;
+                Suspect=r.Result.Suspect;Basis=r.Result.Basis;
                 Title=r.Result.Verdict;Tone=r.Result.Tone;Reason=LensApp.BriefReason(r);
                 Trend=r.Result.Trend;TrendNote=r.Result.TrendNote;Decline=r.Result.Decline;
                 Support=r.Result.SupportText;RiskText=r.Result.RiskText;
@@ -50,7 +56,9 @@ namespace Lens {
                     Time=a.Time,Models=a.Models.ToArray()};
             }
             public Report Restore(string session){
-                if(!Valid(Key)||Stats==null||!new[]{"网页","桌面","Codex","手动"}.Contains(Source)||
+                if(!Valid(Key)||Stats==null||Stats.Checks!=null&&!Stats.Checks.Valid()||Stats.Written<0||Stats.Written>8||Stats.PreviewRead<0||Stats.PreviewRead>96||Stats.PreviewFiles<0||Stats.PreviewFiles>8||
+                    Stats.PreviewFiles>Stats.PreviewRead||Stats.Citations<0||Stats.Citations>64||Stats.CitedPages<0||Stats.CitedPages>Stats.Citations||
+                    Stats.Publishers<0||Stats.Publishers>Stats.Citations||!new[]{"网页","桌面","Codex","手动"}.Contains(Source)||
                     Time<=0||Time>DateTime.MaxValue.Ticks||Hints==null||Hints.Length>18||Title==null||Reason==null||
                     Project==null||Selection==null||Project.Length>100||Project.IndexOfAny(new[]{'/','\\'})>=0||
                     Requests!=null&&(Requests.Models==null||Requests.Time<0||Requests.Time>DateTime.MaxValue.Ticks))
@@ -63,7 +71,7 @@ namespace Lens {
                     At=new DateTime(Time,DateTimeKind.Utc).ToLocalTime(),Identity=identity,Stats=Stats,
                     TestScore=Test,FormatOnly=FormatOnly,MetadataOnly=MetadataOnly,Fallback=Fallback,
                     Requests=Requests,Detail=Reason,Status=Title,Note="",Model="",Evidence="",
-                    Result=new Decision{Verdict=Title,Tone=Tone,Reason=Reason,Risk=Risk,Reliability=Reliability,Count=Count,
+                    Result=new Decision{Verdict=Title,Suspect=Suspect||Title=="疑似降智"||Title=="确认降智",Basis=Basis??"",Tone=Tone,Reason=Reason,Behavior=Behavior,Audit=Audit,Signals=Signals??new SignalReading(),Risk=Risk,Reliability=Reliability,Count=Count,
                         Trend=Trend??"",TrendNote=TrendNote??"",Decline=Decline,SupportText=Support??"",RiskText=RiskText??""}};
                 identity.Resolve(r);
                 return r;
@@ -127,14 +135,14 @@ namespace Lens {
             return !r.Live&&!r.Partial&&(r.Source!="Codex"||r.Stats.Finished);
         }
         public void Observe(Report r){
-            if(String.IsNullOrEmpty(r.Id)||r.Live||r.Partial)return;
+            if(String.IsNullOrEmpty(r.Id)||!Completed(r))return;
             bool warning=LensApp.Warning(r);
-            if(!warning&&(r.Source=="手动"||!Completed(r)))return;
+            if(!warning&&r.Source=="手动")return;
             var key=r.RecordKey;var b=Get(r.SessionKey);
             if(b==null){b=new Bucket{Key=r.SessionKey};data.Add(b.Key,b);}
             if(b.Removed.Contains(key))return;
             int index=b.Recent.FindIndex(x=>x.RecordKey==key);
-            bool recent=Completed(r)&&r.Source!="手动"&&(index>=0||b.Recent.Count<Limit||b.Recent.Last().At<=r.At);
+            bool recent=r.Source!="手动"&&(index>=0||b.Recent.Count<Limit||b.Recent.Last().At<=r.At);
             if(!warning&&!recent)return;
             var copy=new Item(r).Restore(b.Key);
             if(recent){
@@ -145,12 +153,15 @@ namespace Lens {
             if(warning){
                 Report old;
                 // Replays with weaker evidence cannot wash out a saved alert.
-                if(!b.Warnings.TryGetValue(key,out old)||old.Result.Tone!="alert"&&r.Result.Tone=="alert"||
-                    old.Result.Tone==r.Result.Tone&&(r.Result.Risk>old.Result.Risk||
-                        r.Result.Risk==old.Result.Risk&&LensApp.DisplayModelScore(r)>=LensApp.DisplayModelScore(old)))
-                    b.Warnings[key]=copy;
+                if(!b.Warnings.TryGetValue(key,out old)||Stronger(r,old))b.Warnings[key]=copy;
             }
             b.Dirty=true;b.Revision=++Revision;
+        }
+        static bool Stronger(Report r,Report old){
+            if(LensApp.Suspect(r)!=LensApp.Suspect(old))return LensApp.Suspect(r);
+            if(old.Result.Tone!=r.Result.Tone)return r.Result.Tone=="alert";
+            if(r.Result.Risk!=old.Result.Risk)return r.Result.Risk>old.Result.Risk;
+            return LensApp.DisplayModelScore(r)>=LensApp.DisplayModelScore(old);
         }
         public void Rename(string session,string name){
             var b=Get(session);

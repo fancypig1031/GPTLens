@@ -26,6 +26,7 @@ $g.Dispose()
 $bmp.Dispose()
 $opts=@('/nologo','/codepage:65001','/optimize+','/platform:anycpu','/resource:src\Lens.xaml,Lens.xaml',"/win32icon:$OutDir\Lens.ico",'/r:System.Core.dll','/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Xaml.dll')
 $opts+='/r:System.Security.dll'
+$opts+='/r:System.IO.Compression.dll'
 $opts+=@('WindowsBase','PresentationCore','PresentationFramework','UIAutomationClient','UIAutomationTypes') | ForEach-Object {"/r:$fw\WPF\$_.dll"}
 $files=@(Get-ChildItem 'src' -Filter '*.cs' | ForEach-Object {$_.FullName})
 & "$fw\csc.exe" /nologo /codepage:65001 /optimize+ /platform:anycpu /target:winexe "/out:$OutDir\GPTLens.Capture.exe" /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Security.dll src\RequestJournal.cs capture\Program.cs
@@ -35,6 +36,7 @@ $opts+="/resource:$OutDir\GPTLens.Capture.exe,GPTLens.Capture.exe"
 if($LASTEXITCODE){throw 'Build failed'}
 Copy-Item -LiteralPath 'extension' -Destination "$OutDir" -Recurse -Force
 if(Test-Path 'README.md'){Copy-Item -LiteralPath 'README.md' -Destination "$OutDir" -Force}
+if(Test-Path -LiteralPath 'local-only.flag'){Copy-Item -LiteralPath 'local-only.flag' -Destination "$OutDir" -Force}
 if($CompileProbe){
   & "$fw\csc.exe" @opts /target:winexe /main:Lens.RenderProbe "/out:$OutDir\RenderProbe.exe" @files tests\RenderProbe.cs
   if($LASTEXITCODE){throw 'Probe build failed'}
@@ -42,9 +44,10 @@ if($CompileProbe){
   if($LASTEXITCODE){throw 'Solid probe build failed'}
 }
 if($Test -or $CompileTests){
+  $testSources=@('tests\AnswerTests.cs','tests\ModelTests.cs','tests\LocalReplay.cs','tests\LocalChallenge.cs')
   & "$fw\csc.exe" /nologo /define:FIXTURE /codepage:65001 /optimize+ /target:winexe "/out:$OutDir\CaptureFixture.exe" /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Security.dll src\RequestJournal.cs capture\Program.cs
   if($LASTEXITCODE){throw 'Capture fixture build failed'}
-  & "$fw\csc.exe" @opts /target:exe /main:Lens.Tests "/out:$OutDir\LensTests.exe" @files tests\Tests.cs tests\Personal.cs tests\Evidence.cs tests\Realtime.cs tests\Requests.cs tests\Projects.cs tests\Quota.cs tests\Peers.cs tests\Binding.cs tests\ProjectArchiveTests.cs tests\AbilityTests.cs
+  & "$fw\csc.exe" @opts /target:exe /main:Lens.Tests "/out:$OutDir\LensTests.exe" @files @testSources tests\Tests.cs tests\Personal.cs tests\Evidence.cs tests\Realtime.cs tests\Requests.cs tests\Projects.cs tests\Quota.cs tests\Peers.cs tests\Binding.cs tests\ProjectArchiveTests.cs tests\AbilityTests.cs tests\Lightweight.cs tests\AuditTests.cs tests\AcceptanceCases.cs tests\ValidationCases.cs tests\UpgradeTests.cs tests\ReplayAudit.cs tests\SummaryTests.cs
   if($LASTEXITCODE){throw 'Test build failed'}
   if(!$Test){return}
   & ".\$OutDir\LensTests.exe"

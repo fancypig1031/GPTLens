@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="GPT Lens 3.8 · 回复检测" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="True"
+ Title="GPT Lens 4.4 · 回复检测" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="True"
  AllowsTransparency="True" Background="Transparent" Topmost="True" SizeToContent="WidthAndHeight"
  ShowActivated="False" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="12.5" Foreground="#EDF3F7"
  UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
@@ -64,22 +64,18 @@
    </Grid>
    <StackPanel Name="Body">
     <Border Height="1" Background="#293440"/>
-    <Border Name="Summary" Background="Transparent" Padding="17,13,17,2" Cursor="Hand" ToolTip="查看模型和参数">
+    <Border Name="Summary" Background="Transparent" Padding="17,12,17,6" Cursor="Hand" ToolTip="查看模型和参数">
      <StackPanel>
       <DockPanel>
        <TextBlock Name="Time" DockPanel.Dock="Right" Style="{StaticResource MutedText}" FontFamily="Consolas" FontSize="12"/>
-       <StackPanel Orientation="Horizontal">
-        <TextBlock Name="Source" MaxWidth="116" Text="本机" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
-        <TextBlock Name="Type" Margin="8,0,0,0" Style="{StaticResource MutedText}" Text="个人基线"/>
-       </StackPanel>
+       <TextBlock Name="Source" MaxWidth="206" Text="本机" FontWeight="SemiBold" Foreground="#BDCAD5" HorizontalAlignment="Left"/>
       </DockPanel>
       <DockPanel Margin="0,7,0,5">
        <TextBlock DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE76C;"/>
-       <TextBlock Name="RiskScore" DockPanel.Dock="Right" Margin="0,1,8,0" FontSize="14" FontWeight="SemiBold"/>
+       <TextBlock Name="Type" DockPanel.Dock="Right" Margin="0,3,9,0" Foreground="#DDE6EF" FontWeight="SemiBold" FontSize="14"/>
        <TextBlock Name="Verdict" Text="等待首条回复" FontWeight="SemiBold" FontSize="23" HorizontalAlignment="Left"/>
       </DockPanel>
       <TextBlock Name="Reason" Text="点击查看检测详情" Foreground="#BDCAD5" Margin="0,0,0,3" TextWrapping="Wrap" LineHeight="19" MaxHeight="40" FontSize="12.5"/>
-      <TextBlock Name="ModelState" FontSize="12" Margin="0,1,0,1" ToolTip="点开查看本条证据和对应型号"/>
      </StackPanel>
     </Border>
     <Border Name="HookWelcome" Visibility="Collapsed" Background="#202D39" Margin="12,9,12,1" Padding="12,10,12,11" CornerRadius="11">
@@ -97,7 +93,7 @@
      <Grid Name="ProjectLegend" Height="27" Margin="6,0,2,2">
       <TextBlock Name="ProjectTitle" FontWeight="SemiBold" Foreground="#DAE5EA" FontSize="12"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-       <Button Name="ProjectWarnings" Content="异常" Foreground="#FF949A" Padding="6,3" Background="#412830" FontSize="11.5" ToolTip="查看所有项目保留的异常记录"/>
+       <Button Name="ProjectWarnings" Content="异常" Foreground="#FF949A" Padding="6,3" Background="#412830" FontSize="11.5" ToolTip="查看各项目的核验失败、路由异常和降智提醒。数量是存档条数。"/>
        <Button Name="FollowLatest" Content="跟随最新" Padding="6,3" Foreground="{StaticResource Accent}" FontSize="11.5"/>
       </StackPanel>
      </Grid>

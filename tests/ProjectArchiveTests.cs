@@ -66,7 +66,7 @@ namespace Lens {
             Verify(records().Length==2&&records().Last().Tag.ToString()==seq[0].RecordKey,"project warnings independent of five-row cap");
             Render(app,"weekly-flags");
             ClickProjectButton(records().Last());
-            Verify(app.UI<TextBlock>("Verdict").Text=="校验异常"&&DetailsText(app).Contains("gpt-5-mini"),"original saved warning keeps its model and verdict");
+            Verify(app.UI<TextBlock>("Verdict").Text=="未见降智"&&DetailsText(app).Contains("gpt-5-mini")&&DetailsText(app).Contains("算式结果有误"),"saved single failure keeps the specific failure and model in details");
             ClickProjectButton(ArchiveButton(panel,"begin-removal"));
             Verify(bucket.Warnings.Count==2&&ArchiveButton(panel,"confirm-removal")!=null,"first delete click changes nothing");
             var confirmButton=ArchiveButton(panel,"confirm-removal");
@@ -113,11 +113,12 @@ namespace Lens {
             var unsupported=new LensApp(true);
             var unknown=Analysis.Evaluate(new Observation{Source="桌面",Thread="chat",Id="unknown",Prompt="给我讲一个故事",Answer="春天来了"});
             unsupported.Accept(unknown);
-            Verify(unknown.Result.Risk<0&&unsupported.UI<TextBlock>("RiskScore").Visibility==Visibility.Collapsed&&
-                unsupported.UI<TextBlock>("RiskScore").Text==""&&unsupported.UI<TextBlock>("Reason").Text.Contains("文本"),"no unknown or fabricated risk for text-only answers");
+            Verify(unknown.Result.Risk<0&&unsupported.UI<TextBlock>("Verdict").Text=="未见降智"&&
+                unsupported.UI<TextBlock>("Type").Text=="置信度  "+unknown.Result.Level&&unknown.Result.Reliability<15,"unverified text has limited support");
             Render(unsupported,"no-risk");
             unsupported.Accept(ProjectReport("有依据","known","answer",-1,5));
-            Verify(unsupported.UI<TextBlock>("RiskScore").Visibility==Visibility.Visible&&unsupported.UI<TextBlock>("RiskScore").Text.Contains("0/100"),"scored zero is distinct from missing evidence");
+            Verify(unsupported.UI<TextBlock>("Type").Text.StartsWith("置信度")&&
+                unsupported.UI<TextBlock>("Type").Text!="置信度  "+unknown.Result.Level,"objective check increases evidence, no second score");
             Console.WriteLine("PASS weekly project list, five latest replies, encrypted alert archive, scoped confirmation, replay suppression and unscored UI");
         }
     }

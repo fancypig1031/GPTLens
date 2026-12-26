@@ -40,10 +40,15 @@ namespace Lens {
         public string Source="", Id="", Thread="", Project="", Model="", Selection="", Evidence="", Prompt="", Answer="", Note="";
         public DateTime At=DateTime.Now;
         public DateTime Pulse;
-        public bool Fallback, Partial, Live;
+        public bool Fallback, Partial, Live, FreshMessage, FlatText;
+        internal string ProjectRoot="";
+        internal ExcerptPair[] Cited;
+        internal DateTime Started;
+        internal bool ProjectTimes;
         public int Strength; // 0 unknown, 1 selection or turn config, 2 per-message metadata, 3 explicit annotation
     }
     internal class Report {
+        internal string LocalStamp="",WebLink="";
         public bool Restored,MetadataOnly;
         public RequestRecord Requests;
         public string RequestKey="";
@@ -214,6 +219,37 @@ namespace Lens {
             r.Stats.Question=prompt.Length;
             r.Stats.Chars=text.Length;
             r.Stats.Kind=Metrics.Classify(prompt);
+            r.Stats.FreshMessage=o.FreshMessage;
+            if(!o.Live&&!o.Partial&&text!=""){
+                if(r.Stats.Work!=null&&r.Stats.Work.Sets>0&&WorkChecks.Intentional(prompt)){
+                    r.Stats.Work.Expected=true;
+                    if(r.Stats.CheckExit!=0)r.Stats.ResetCheck();
+                }
+                r.Stats.Profile=ReplyProfile.Measure(prompt,text,false);
+                if(o.Source!="手动")r.Stats.Facts=LocalText.Inspect(prompt,text);
+                r.Stats.Criteria=TaskCriteria.Read(prompt,text);
+                if(o.FlatText&&r.Stats.Criteria!=null){
+                    // A flattened accessibility transcript loses Markdown.
+                    // Missing DOM structure cannot prove absence.
+                    if(r.Stats.Criteria[3]==2)r.Stats.Criteria[3]=0;
+                    if(r.Stats.Criteria[4]==2)r.Stats.Criteria[4]=0;
+                }
+                if(r.Source=="Codex"&&r.Stats.Finished)r.Stats.Goals=TaskProof.Inspect(r.Stats,prompt,text);
+                if(o.Source!="手动"&&(o.Source!="Codex"||r.Stats.Finished)){
+                    r.Stats.Checks=CheckBag.Inspect(r.Stats,prompt,text,o.FlatText,o.Source=="Codex",o.Cited);
+                    if(r.Source=="Codex"&&r.Stats.Work!=null&&!r.Stats.Work.Expected&&!r.Stats.Work.Overflow)
+                        r.Stats.Written=DeliveryMetadata.Inspect(o,text);
+                    if(o.Source=="Codex"&&r.Stats.Context!=null&&r.Stats.Context.Target!="")
+                        r.Stats.ReplyTo=Data.Hash(r.Thread+"/"+r.Stats.Context.Target);
+                }
+                TaskSignals.Read(r.Stats,prompt);
+                // Multiple, malformed or missing selection anchors cannot become
+                // feedback for the adjacent turn.
+                if(o.Source=="Codex"&&prompt.Contains("<response-annotations>")&&r.Stats.ReplyTo==""){
+                    r.Stats.Feedback=0;r.Stats.FollowUp=false;
+                }
+            }
+            r.Stats.Proof=null;r.Stats.Context=null;
             Match bench=Bench.Match(prompt);
             if(o.Live){r.Status="生成中";notes.Add("等待最终回复，暂不评估。");}
             else if(o.Partial||text==""){ r.Status="信息不足";notes.Add("只读到部分信息，跳过内容校验。"); }
@@ -221,35 +257,39 @@ namespace Lens {
                 if(bench.Success&&prompt.Contains("独立完成以下四项")&&prompt.Contains("这四个键"))Test(r,bench,text,notes);
                 else {
                     if(Regex.IsMatch(prompt,@"^(?:请)?(?:严格)?(?:仅|只)(?:输出|返回)(?:一个)?\s*(?:合法的|有效的|有效|合法)?\s*JSON\s*(?:对象|数组)?(?:[，。,.：:\s]|$)",RegexOptions.IgnoreCase)){
-                        r.Stats.Rule="json";
-                        bool json=false;
-                        try {var value=new JavaScriptSerializer{RecursionLimit=40}.DeserializeObject(text);json=value!=null&&(text.StartsWith("{")||text.StartsWith("["));
-                            if(Regex.IsMatch(prompt,@"JSON\s*数组",RegexOptions.IgnoreCase))json&=text.StartsWith("[");
-                            if(Regex.IsMatch(prompt,@"JSON\s*对象",RegexOptions.IgnoreCase))json&=text.StartsWith("{");
-                        }catch{}
-                        if(json){r.Pass++;notes.Add("可解析为 JSON 对象或数组。");}
-                        else {r.Fail++;notes.Add("未读到符合要求的独立 JSON 对象或数组。");}
+                        int shape=r.Stats.Criteria==null?TaskCriteria.JsonShape(text):r.Stats.Criteria[2];
+                        if(shape>0&&(r.Stats.Criteria==null||r.Stats.Criteria[TaskCriteria.Here+1]!=-1)){
+                            r.Stats.Rule="json";
+                            bool json=shape==1||shape==2;
+                            if(Regex.IsMatch(prompt,@"JSON\s*数组",RegexOptions.IgnoreCase))json&=shape==2;
+                            if(Regex.IsMatch(prompt,@"JSON\s*对象",RegexOptions.IgnoreCase))json&=shape==1;
+                            json=TaskCriteria.Resolve(json?"json_ok":"json_fail",r.Stats.Criteria)=="json_ok";
+                            if(json){r.Pass++;notes.Add("可解析为 JSON 对象或数组。");}
+                            else {r.Fail++;notes.Add("未读到符合要求的独立 JSON 对象或数组。");}
+                        }
                     }
-                    var sum=Regex.Match(prompt,@"^(?:请)?(?:计算|算一下)?\s*(\d{1,6})\s*([+\-*×−])\s*(\d{1,6})\s*(?:=|等于多少|是多少)?[？?。]?\s*(?:只(?:要|输出|回答)(?:数字|结果))?$");
-                    if(sum.Success && Regex.IsMatch(text,@"^-?\d{1,15}[。.]?$")){
+                    bool correct;
+                    if(TaskSignals.Calculate(prompt,text,out correct)){
                         r.Stats.Rule="sum";
-                        long a=Int64.Parse(sum.Groups[1].Value),b=Int64.Parse(sum.Groups[3].Value);
-                        string op=sum.Groups[2].Value;long target=op=="+"?a+b:op=="-"||op=="−"?a-b:a*b;
-                        if(Int64.Parse(text.TrimEnd('。','.'))==target){r.Pass++;notes.Add("简单算式校验通过。");}
+                        if(correct){r.Pass++;notes.Add("简单算式校验通过。");}
                         else{r.Fail++;notes.Add("数字答案与本地计算结果不一致。");}
                     }
-                    var exact=Regex.Match(prompt,@"^(?:请)?(?:只|仅)(?:回复|输出|返回)[：:\s]*[「“""]([^」”""\r\n]{1,100})[」”""][。.]?$");
+                    var exact=Regex.Match(prompt,@"^(?:请)?(?:(?:这次|这一次|本次|这条)(?:请)?)?(?:只|仅)(?:回复|回答|输出|返回)[：:\s]*[「“""]([^」”""\r\n]{1,100})[」”""][。.]?$");
                     if(exact.Success){r.Stats.Rule="exact";if(text==exact.Groups[1].Value){r.Pass++;notes.Add("指定文本匹配。");}
                         else{r.Fail++;notes.Add("回复与要求的精确文本不一致。");}}
                     if(r.Fail+r.Pass==0){
-                        string code=Standards.Check(prompt,text);
-                        if(code!=""){
+                        string code=TaskCriteria.Resolve(Standards.Check(prompt,text),r.Stats.Criteria);
+                        if(code!=""&&code!="none"){
                             r.Stats.Rule=code.Split('_')[0];
                             notes.Add(Standards.Messages[code]);
                             if(code.EndsWith("_fail"))r.Fail++;
                             else if(code.EndsWith("_ok"))r.Pass++;
                             else r.Status="需复核";
                         }
+                    }
+                    if(r.Source=="Codex"&&r.Stats.Finished&&r.Fail+r.Pass==0&&WorkChecks.ClaimConflict(r.Stats,text)){
+                        r.Status="需复核";
+                        notes.Add("回复称全部测试通过，最后记录的测试却失败");
                     }
                     if(r.Fail+r.Pass==0&&r.Status!="需复核"){
                         var lines=text.Split('\n').Select(s=>s.Trim()).Where(s=>s.Length>=28).Take(500).ToList();
@@ -260,6 +300,7 @@ namespace Lens {
                 }
                 if(r.Status!="需复核")r.Status=r.FormatOnly?"格式异常":r.TestScore>=0?"自测 "+r.TestScore+"/5":r.Fail>0?"校验异常":r.Pass>0?"校验通过":notes.Last().StartsWith("多段")?"疑似重复":"无法判断";
             }
+            if(r.TestScore>=0)r.Stats.Checks=null;
             if(r.Fallback&&!o.Live)r.Status="模型回退";
             if(r.TestScore>=0)r.Stats.Kind="test";
             else if(r.Pass+r.Fail>0)r.Stats.Kind="check";

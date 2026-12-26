@@ -7,23 +7,9 @@ using System.Windows.Media;
 
 namespace Lens {
     internal partial class LensApp {
-        // The verdict, confidence and one explanation remain visible in the
-        // header. Never use ModelText here: it can fall back to a selection.
-        static string ModelSummary(Report r){
-            if(r.Live)return r.LiveStatus;
-            if(r.Partial)return "回复未完成";
-            if(r.Identity.Conflict)return "不同来源的型号有冲突";
-            if(r.RequestDiff)return "成功调用与回复型号不同";
-            if(r.Mixed)return "本轮调用了多个型号";
-            if(r.SomeRequests)return "只收到部分调用记录";
-            if(r.Identity.RouteKind!="")return r.Identity.RouteKind;
-            if(r.HasRequest&&r.Identity.ExactTrace)return "最终消息与调用型号一致";
-            if(r.HasRequest&&r.Identity.ResponseField)return "响应与调用型号一致";
-            if(r.HasRequest)return "已读取成功调用";
-            if(r.Identity.Best==null)return r.Selection==""?"没有型号记录":"仅有所选型号";
-            if(r.Identity.ExactTrace&&!r.Identity.ResponseField)
-                return "最终事件"+(r.Comparison==""?"":"  ·  "+r.Comparison);
-            return r.Badge+(r.Comparison==""?"":"  ·  "+r.Comparison);
+        static string SummaryReason(Report r){
+            if(r.Result.Basis!="")return r.Result.Basis;
+            return BriefReason(r);
         }
         internal static string BriefReason(Report r){
             var d=r.Result;
@@ -153,10 +139,123 @@ namespace Lens {
                     r.Fallback||id.RouteConflict?danger:muted);
             }else if(r.Source=="Codex"||id.ResponseField)Field("路由","未见明确改派或回退",muted);
         }
+        void ShowAudit(Report r){
+            var v=r.Result.Audit;
+            if(v==null||r.Live||r.Partial)return;
+            int total=v.Passed+v.Pending+v.Failed;
+            if(total>0){
+                int requested=total-v.Observed,failed=v.Failed-(v.Observed-v.ObservedPass);
+                if(requested>0){
+                    string value=(v.Passed-v.ObservedPass)+"/"+requested+" 通过"+(failed>0?" · "+failed+" 未过":"")+(v.Pending>0?" · "+v.Pending+" 缺证":"");
+                    Field("任务验收",value,failed>0?danger:v.Pending>0?white:mint,v.Summary+"\n只统计能识别的明确要求。");
+                }
+                if(v.Observed>0)Field(v.FileEvents==v.Observed?"文件记录":"实测记录",v.FileEvents==v.Observed?(v.ObservedPass==v.Observed?"已核对 "+v.FileEvents+" 项":"有记录冲突"):v.ObservedPass+"/"+v.Observed+" 通过",v.ObservedPass<v.Observed?danger:v.FileEvents==v.Observed?white:mint,
+                    v.Summary+"\n仅核对本轮命令结果或交付链接对应的文件改动，不能证明所有功能正确。");
+                if(v.Failed>0||v.Pending>0){
+                    string line=(v.Failed>0?"未过 "+v.FailedNames:"")+(v.Failed>0&&v.Pending>0?" · ":"")+(v.Pending>0?"缺证 "+v.PendingNames:"");
+                    Field("待核对",line.Length>26?line.Substring(0,25)+"…":line,v.Failed>0?danger:muted,v.Summary);
+                }
+            }
+            if(v.Compressed)Field("上下文","已压缩 · 前文对照暂停",muted);
+            else if(v.Carried>0)Field("前文要求",v.CarriedNames+(v.Broken>0?" · "+v.Broken+" 项未满足":""),
+                v.Broken>0?danger:white,"同一会话内最近 7 天、最多 20 轮的明确持续要求。临时指令优先。");
+            if(!String.IsNullOrEmpty(v.Reasked))Field("重复询问","前文已提供"+v.Reasked,white,"只记住信息类别。再次询问也可能是确认，不单独计入风险。");
+            else if(v.Reminder&&v.Carried==0&&!v.Compressed)Field("上下文","收到遗忘提醒",muted,"用户反馈不单独计入风险。");
+            if(v.Projects>=2)Field(r.Source=="Codex"?"跨项目":"跨会话",v.Aligned+"/"+v.Projects+" 异常"+(v.Discounted>0?" · 合并 "+v.Discounted+" 条":" · 30 分钟"),v.Cluster?danger:muted,v.ProjectNote);
+        }
+        void ShowBehavior(Report r){
+            var b=r.Result.Behavior;
+            if(b==null||r.Live||r.Partial)return;
+            var w=r.Stats.Work;
+            if(w!=null&&b.WorkTip!=""){
+                if(w.Conflicts>0)Field("执行记录",w.Conflicts+" 项与退出状态冲突",danger,b.WorkTip);
+                if(w.Reported>0)Field("测试报告",w.PassedCases+" 通过 · "+w.FailedCases+" 失败"+(w.SkippedCases>0?" · "+w.SkippedCases+" 跳过":""),
+                    w.FailedCases+w.Conflicts>0?danger:mint,b.WorkTip);
+                if(w.NoRuns>0)Field("无效检查",w.NoRuns+" 次未执行"+(w.SkippedOnly>0?" · 跳过 "+w.SkippedOnly+" 项":"或全跳过"),muted,b.WorkTip);
+                if(w.OtherProject>0)Field("其他目录",(w.OtherProject-w.OutsideFailed)+"/"+w.OtherProject+" 通过 · 已排除",muted,
+                    "按执行目录和命令去重，不能代表当前项目。");
+                if(w.Comparable&&b.FirstTotal>0){
+                    string rate=b.RecentChecks>1?" · 近 "+b.RecentChecks+" 轮 "+BehaviorReview.Rate(b.FirstGood,b.FirstTotal)+"%":"";
+                    if(b.FirstDrop)rate=" · "+b.OlderRate+"% → "+b.NewRate+"%";
+                    Field("首次通过",w.FirstPass+"/"+w.Sets+" 项"+rate,b.FirstDrop?danger:white,b.WorkTip);
+                    if(w.DocsAfter>0&&w.DocsAfter==w.Superseded)Field("未复验",w.PassedBeforeDocs+" 项曾通过 · 仅见文档改动",muted,b.WorkTip);
+                    else if(w.Superseded>0)Field("未复验",w.Superseded+" 项检查后又有改动",muted,b.WorkTip);
+                    if(w.Failed>0&&w.Sets-w.Superseded>1)
+                        Field("仍未通过",w.Failed+"/"+(w.Sets-w.Superseded)+" 项",danger,b.WorkTip);
+                    if(w.Rework+w.Retried>0)
+                        Field("返工记录",(w.Rework>0?"改动复测 "+w.Rework+" 次":"")+
+                            (w.Rework>0&&w.Retried>0?" · ":"")+(w.Retried>0?"直接重试 "+w.Retried+" 次":""),white,b.WorkTip);
+                }else if(w.PassedBeforeDocs>0)Field("未复验",w.PassedBeforeDocs+" 项曾通过 · 仅见文档改动",muted,b.WorkTip);
+                else if(w.NoRuns==0&&w.Conflicts==0&&(w.OtherProject==0||w.Expected||w.Overflow||w.Preflight>0||w.Excluded>0))Field("首次通过",w.Expected?"预期失败，已排除":w.Overflow?"记录不全，已排除":
+                    w.Preflight>0?"仅有改动前检查":"环境干扰，已排除",muted,b.WorkTip);
+            }
+            if(b.FollowUp&&r.Result.Signals.Feedback==0)Field("本轮任务","用户反馈后复核",muted,"检测到前一轮的纠错反馈，未计为本轮失分。");
+            if(b.Reference>0){
+                string state=b.Shift?"持续变化":b.Changed>=2?"单次变化":"接近";
+                Field("行为指纹",state+(b.Broad?" · 近似参考 ":" · 对照 ")+b.Reference+" 条",b.Shift?white:muted,b.StyleTip);
+            }
+        }
+        string expandedRecord="";
         void ShowDetails(Report r){
-            var m=r.Stats;var d=r.Result;var req=r.Requests;
-            if(!r.Live&&!r.Partial&&d.Trend!="")Field("同类核验",d.Trend,d.Decline?danger:white,d.TrendNote);
+            var m=r.Stats;var d=r.Result;
+            if(Judgment.Complete(r)){
+                var reason=SummaryReason(r);
+                string tip=d.SupportText;
+                string detail=BriefReason(r);
+                if(detail!=""&&detail!=reason&&detail!=tip)tip+="\n"+detail;
+                bool problem=Suspect(r)||r.Fail>0||m.CheckExit>0||d.Audit!=null&&d.Audit.Failed>0||
+                    m.Claims!=null&&m.Claims.Conflict>0||m.Work!=null&&m.Work.Conflicts>0;
+                Field("判断依据",reason,problem||m.Language!=null&&m.Language.Concern?danger:white,tip);
+            }
+            var b=d.Behavior;
+            bool more=Judgment.Complete(r)&&(m.Language!=null||m.Facts!=null||m.Checks!=null||m.Written>0||m.Citations>0||m.PreviewRead>0||d.Signals.Reviewed!=0||d.Trend!=""||d.Audit!=null||d.Signals.Feedback!=0||
+                d.Signals.Shift||d.Signals.Adjustment!=0||m.Claims!=null&&(m.Claims.Missing>0||m.Claims.Conflict>0)||
+                b!=null&&(b.Reference>0||b.FollowUp||b.WorkTip!="")||m.CommitMatch||m.TagMatch||m.NameMatches>0||m.ParsedDocuments>0);
+            if(more){
+                bool expanded=expandedRecord==r.RecordKey;
+                var toggle=ActionButton(expanded?"收起核验明细":"展开核验明细",()=>{
+                    expandedRecord=expanded?"":r.RecordKey;
+                    Render();
+                });
+                toggle.Tag="evidence-toggle";
+                toggle.HorizontalAlignment=HorizontalAlignment.Right;
+                toggle.Background=Brushes.Transparent;
+                toggle.Foreground=muted;
+                toggle.FontSize=11.5;
+                toggle.Padding=new Thickness(5,2,0,2);
+                toggle.Margin=new Thickness(0,0,3,4);
+                toggle.ToolTip=d.SupportText;
+                if(expanded)EvidenceDetails(r);
+            }
             if(r.Source!="手动")ModelFields(r);
+            ShowParameters(r);
+        }
+        void EvidenceDetails(Report r){
+            var m=r.Stats;var d=r.Result;
+            LocalDetails(m);
+            if(m.ParsedDocuments>0)Field("文档核对",m.ParsedDocuments+" 个 PDF 链接有解析记录",white,
+                "本轮检查脚本在同项目的完整路径读到了页数。未核实文档内容和排版。");
+            if(d.Trend!="")Field(d.Behavior!=null&&d.Behavior.FirstTotal>0?"最终结果":"同类核验",d.Trend,d.Decline?danger:white,d.TrendNote);
+            if(m.CommitMatch||m.TagMatch||m.NameMatches>0)
+                Field("输出核对",String.Join(" · ",new[]{m.CommitMatch?"提交号":"",m.TagMatch?"版本标签":"",
+                    m.NameMatches>0?m.NameMatches+" 个文件名":""}.Where(v=>v!=""))+"相符",white,
+                    "只与本轮成功命令的输出核对引用，无法证明功能正确或已发布。");
+            var s=d.Signals;
+            if(s.Feedback!=0)Field("反馈追踪",s.FeedbackNote,muted,"仅关联相邻轮次或明确选中的同会话回复，纠错不算本轮失分。");
+            if(s.Reviewed!=0)Field("后续反馈",(Math.Abs(s.Reviewed)==2?"复测":"用户")+(s.Reviewed<0?"未通过":"确认")+" · 原分 "+s.EarlyScore,s.Reviewed<0?danger:mint,"保留当时分数。后续确认不能抵消直接核验失败。");
+            if(s.Shift)Field("持续变化",s.Watch+" 次中 "+s.Losses+" 次明显失分",danger,s.Drift);
+            if(s.Adjustment!=0)Field("历史校准",s.Pairs+" 组 · 证据分 "+(s.Adjustment>0?"+":"")+s.Adjustment,muted,s.Calibration);
+            if(m.Claims!=null&&(m.Claims.Missing>0||m.Claims.Conflict>0)){
+                var c=m.Claims;
+                Field("完成声明",(c.Conflict>0?c.Conflict+" 项冲突":"")+(c.Conflict>0&&c.Missing>0?" · ":"")+(c.Missing>0?c.Missing+" 项缺证":""),
+                    c.Conflict>0?danger:muted,c.Note);
+            }
+            ShowAudit(r);
+            ShowBehavior(r);
+            panel.Children.Add(new Border{Height=1,Background=dim,Opacity=.6,Margin=new Thickness(1,5,3,7)});
+        }
+        void ShowParameters(Report r){
+            var m=r.Stats;var d=r.Result;var req=r.Requests;
             if(r.Source=="Codex"){
                 panel.Children.Add(new Border{Height=1,Background=dim,Opacity=.6,Margin=new Thickness(1,6,3,6)});
                 string count=req==null?"—":req.Completed+" 次";

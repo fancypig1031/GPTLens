@@ -65,16 +65,17 @@ namespace Lens {
             var actions=new StackPanel{Orientation=Orientation.Horizontal};
             panel.Children.Add(actions);
             var refreshPeer=ActionButton(fetching!=null?"检查中…":"刷新样本",()=>CheckPeers(true),actions);
-            refreshPeer.IsEnabled=!paused&&fetching==null&&peerCache.Due(DateTime.UtcNow,true);
+            refreshPeer.IsEnabled=!strictLocal&&!paused&&fetching==null&&peerCache.Due(DateTime.UtcNow,true);
             refreshPeer.ToolTip="匿名查询 GitHub 公开帖子，手动检查间隔 1 分钟";
-            var toggle=ActionButton(peerCache.Disabled?"自动更新  关":"每天更新  开",()=>{
+            var toggle=ActionButton(strictLocal?"纯本地":peerCache.Disabled?"自动更新  关":"每天更新  开",()=>{
                 peerCache.Disabled=!peerCache.Disabled;
                 if(peerCache.Disabled)CancelPeers();
                 peerCache.Save();Render();
             },actions);
-            toggle.Foreground=peerCache.Disabled?muted:mint;
+            toggle.IsEnabled=!strictLocal;
+            toggle.Foreground=peerCache.Disabled||strictLocal?muted:mint;
             toggle.ToolTip="GPT Lens 运行期间每天自动检查一次。不会上传本机数据。";
-            string state=paused?"暂停":fetching!=null?"正在检查":peerCache.Retry>DateTime.UtcNow?
+            string state=strictLocal?"纯本地 · 使用缓存":paused?"暂停":fetching!=null?"正在检查":peerCache.Retry>DateTime.UtcNow?
                 "限流至 "+peerCache.Retry.ToLocalTime().ToString("HH:mm"):peerCache.Failed?"检查失败，沿用缓存":
                 peerCache.Partial?"部分更新":peerCache.LastSuccess==DateTime.MinValue?"尚未联网":"扫描 "+peerCache.Checked+" 条";
             Line("上次同步 "+When(peerCache.LastSuccess)+"  ·  "+state,muted,11.5)

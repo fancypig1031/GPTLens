@@ -20,7 +20,7 @@ namespace Lens {
             }
             return view;
         }
-        readonly bool offline;
+        readonly bool offline,strictLocal;
         QuotaState account,displayed,observed;
         DateTime quotaNow,nextQuotaPaint;
         bool refreshing;
@@ -221,9 +221,10 @@ namespace Lens {
         }
         void DrawQuota(){
             var refreshButton=Btn("RefreshQuota");
-            refreshButton.IsEnabled=!paused&&!refreshing;
-            refreshButton.Content=paused?"已暂停":refreshing?"刷新中…":"刷新账户";
-            refreshButton.Foreground=paused||refreshing?muted:mint;
+            refreshButton.IsEnabled=!strictLocal&&!paused&&!refreshing;
+            if(strictLocal)refreshButton.ToolTip="纯本地模式仅读取已有额度日志";
+            refreshButton.Content=strictLocal?"仅读日志":paused?"已暂停":refreshing?"刷新中…":"刷新账户";
+            refreshButton.Foreground=strictLocal||paused||refreshing?muted:mint;
             var data=displayed;
             if(data==null){
                 Line("等待读取额度",white,14);

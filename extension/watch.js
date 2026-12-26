@@ -1,7 +1,7 @@
 "use strict";
 (()=>{
   let timer, busy=false, next=false, lastHealth=0, enabled=false;
-  const observed=new Map(),sent=new Map();
+  const observed=new Map(),sent=new Map(),firstSeen=new Map();
   const messages=new Map(),completed=new Map(),posted=new Map();
   const bounded=(map,n)=>{while(map.size>n)map.delete(map.keys().next().value)};
   const cached=new WeakMap();
@@ -99,7 +99,8 @@
       if(completed.size)await flush();
       if(!enabled)return;
       const main=document.querySelector("main")||document;
-      const nodes=Array.from(main.querySelectorAll("[data-message-author-role]")).slice(-32);
+      const nodes=Array.from(main.querySelectorAll("[data-message-author-role]")).slice(-42);
+      const termsFor=lensTerms(),reviewFor=lensReviewTrail();
       const last=nodes.filter(e=>e.dataset.messageAuthorRole==="assistant").at(-1);
       const generating=!!document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]');
       const thread=await hash(location.pathname);
@@ -107,8 +108,9 @@
       const selected=model(picker?.textContent?.trim().replace(/^ChatGPT\s+(?=GPT|o\d)/i,""));
       let question="",settle=false;
       for(const el of nodes){
+        if(el.closest('[aria-hidden="true"]'))continue;
         if(el.dataset.messageAuthorRole==="user"){question=content(el);continue}
-        if(el.dataset.messageAuthorRole!=="assistant"||el.closest('[aria-hidden="true"]'))continue;
+        if(el.dataset.messageAuthorRole!=="assistant")continue;
         if(el===last&&(generating||el.querySelector(".result-streaming,.streaming-animation")))continue;
         const answer=content(el);if(!answer)continue;
         const record=messageNode(el),rawId=record.dataset.messageId;
@@ -116,19 +118,43 @@
         const used=annotation(el);
         const slug=pageModel(el)||pageModel(record);
         const metadata=messages.get(rawId);
-        const version=await hash(answer+"|"+used+"|"+slug+"|"+JSON.stringify(metadata));
+        const fresh=!!rawId&&location.pathname!=="/"&&completed.get(rawId)===location.pathname;
+        const table=!!el.querySelector(".markdown table"),code=!!el.querySelector(".markdown pre");
+        const markdown=el.querySelector(".markdown");
+        const only=markdown?.children?.length===1?markdown.firstElementChild:null;
+        const listLength=!code&&!table&&only&&/^(?:UL|OL)$/.test(only.tagName)&&!only.querySelector("li li")?only.children.length:0;
+        if(!firstSeen.has(id))firstSeen.set(id,now);
+        const terms=termsFor(question,answer,firstSeen.get(id));
+        const nodesA=Array.from(el.querySelectorAll?.(".markdown a[href]")||[]).slice(0,48);
+        const links=nodesA.map(n=>({href:n.getAttribute("href")||"",label:n.textContent||""}));
+        const tables=Array.from(el.querySelectorAll?.(".markdown table")||[]);
+        const tableRows=tables.length===1&&only===tables[0]?tables[0].querySelectorAll("tbody > tr").length:0;
+        const facts=lensFacts(question,answer);
+        let check=checkReply(question,answer,listLength);
+        if(code&&check==="json_ok")check="json_fail";
+        const review=reviewFor(question,answer,{facts,at:firstSeen.get(id),check,listLength,tableRows,links,code});
+        const version=await hash(JSON.stringify(terms)+"|"+JSON.stringify(review)+"|"+question+"|"+answer+"|"+used+"|"+slug+"|"+JSON.stringify(metadata)+"|"+fresh+table+code+listLength);
         if(sent.get(id)===version)continue;
         const old=observed.get(id);
         if(!old||old.version!==version){observed.set(id,{version,at:now});settle=true;continue}
         const wait=completed.has(rawId)?650:1800;
         if(now-old.at<wait){settle=true;continue}
-        const result=await send({kind:"reply",id,thread,used,slug,metadata,selected:el===last?selected:"",check:checkReply(question,answer),
-          task:taskKind(question),ask:question.length,chars:answer.length});
+        const chat=location.pathname==="/"?await hash("/pending/"+(rawId||id)):thread;
+        const criteria=lensCriteria(question,answer,{table,code});
+        const signals=lensTaskSignals(question);
+        const taskKey=signals.key?await hash("task|"+signals.key):"";
+        const link=lensJoinKey(question,answer);
+        const pair=link?await hash(link):"";
+        const result=await send({kind:"reply",id,thread:chat,used,slug,metadata,selected:el===last?selected:"",check,criteria,fresh,
+          pair,facts,review,
+          task:taskKind(question),ask:question.length,chars:answer.length,
+          terms,taskKey,steps:signals.steps,feedback:signals.feedback,
+          profile:lensProfile(question,answer,el.querySelectorAll?.(".markdown li")?.length||0),correction:signals.feedback<0});
         if(!result?.ok||result.paused){enabled=false;break}
         sent.set(id,version);
         if(metadata&&completed.has(rawId))posted.set(rawId,JSON.stringify(metadata));
       }
-      for(const map of [observed,sent])bounded(map,1200);
+      for(const map of [observed,sent,firstSeen])bounded(map,1200);
       if(settle)schedule(680);
     }finally{busy=false;if(next){next=false;schedule()}}
   }

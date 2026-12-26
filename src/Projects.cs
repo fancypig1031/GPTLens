@@ -148,8 +148,11 @@ namespace Lens {
             foreach(var r in running)if(r.Activity.AddMinutes(IdleMinutes)<nextProjectRefresh)nextProjectRefresh=r.Activity.AddMinutes(IdleMinutes);
             foreach(var r in rows.Where(x=>!x.Live&&x.At>now.AddDays(-ProjectArchive.Days)))
                 if(r.At.AddDays(ProjectArchive.Days)<nextProjectRefresh)nextProjectRefresh=r.At.AddDays(ProjectArchive.Days);
-            bool visible=!small&&pane!="settings"&&pane!="history"&&pane!="quota"&&!QuotaSubpage&&projectMode!=ProjectMode.Closed&&
-                (projectMode==ProjectMode.Open||rows.Count>=2||rows.Count>running.Length)&&rows.Count>0;
+            var only=rows.Count==1?archive.Get(rows[0].SessionKey):null;
+            bool duplicatesSummary=rows.Count==1&&selected!=null&&selected.SessionKey==rows[0].SessionKey&&
+                (only==null||only.Warnings.Count==0);
+            bool visible=!small&&pane!="settings"&&pane!="history"&&pane!="quota"&&!QuotaSubpage&&rows.Count>0&&
+                projectMode!=ProjectMode.Closed&&(projectMode==ProjectMode.Open||!duplicatesSummary);
             NumberProjects(pane=="history"?map.Values.Concat(latest.Values.Where(x=>!map.ContainsKey(x.SessionKey))):rows);
             toggle.Content=rows.Count>0?"项目 "+rows.Count:"项目";
             toggle.ToolTip=rows.Count>0?"最近 7 天有活动的项目和所有未删除的异常":"没有近期项目";
@@ -173,7 +176,7 @@ namespace Lens {
             int flags=archive.Groups.Sum(g=>g.Warnings.Count);
             Txt("ProjectTitle").Text=running.Length>0?"近 7 天  ·  "+running.Length+" 进行中":"近期项目  ·  7 天";
             Txt("ProjectTitle").ToolTip="进行中优先。超过 7 天的项目只保留未删除的异常。";
-            Btn("ProjectWarnings").Content="异常 "+flags;
+            Btn("ProjectWarnings").Content="异常记录 "+flags;
             Btn("ProjectWarnings").Visibility=flags>0?Visibility.Visible:Visibility.Collapsed;
             Btn("FollowLatest").Visibility=following!=""||chosen!=""&&pane!="details"?Visibility.Visible:Visibility.Collapsed;
             // Keep the same button for a session when a completion changes
@@ -198,12 +201,12 @@ namespace Lens {
                 int warnings=group==null?0:group.Warnings.Count;
                 mark.Fill=warnings>0?danger:tint;label.Text=ProjectLabel(r);label.Foreground=active?white:muted;
                 bool old=r.At<=now.AddDays(-ProjectArchive.Days)&&!r.Live;
-                state.Text=old?"历史异常":r.Result.Verdict;state.Foreground=old?danger:tint;
+                state.Text=old?"历史异常":CompactHeadline(r);state.Foreground=old?danger:tint;
                 score.Text=r.Live?(r.HasRequest?r.Requests.Completed+" 次":r.ProgressModel!=""?"事件 "+r.ProgressMessages:TimeLabel(r.At)):
-                    warnings>0?"异常 "+warnings:TimeLabel(r.At);
+                    warnings>0?"存档 "+warnings:TimeLabel(r.At);
                 score.Foreground=warnings>0&&!r.Live?danger:muted;
                 b.ToolTip=label.Text+" · "+r.Source+" · "+r.Activity.ToString("MM/dd HH:mm:ss")+
-                    "\n"+r.Result.Verdict+(warnings>0?" · 保留 "+warnings+" 条异常":"")+
+                    "\n"+CompactHeadline(r)+(warnings>0?" · 保留 "+warnings+" 条异常":"")+
                     "\n点击查看最近 5 条及所有异常，右键设置别名";
                 i++;
             }
@@ -217,12 +220,12 @@ namespace Lens {
             var g=new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(16)});
             g.ColumnDefinitions.Add(new ColumnDefinition());
-            g.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(91)});
+            g.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(105)});
             g.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(57)});
             g.Children.Add(new System.Windows.Shapes.Ellipse{Width=6,Height=6,HorizontalAlignment=HorizontalAlignment.Left});
             for(int col=1;col<=3;col++){
                 var t=new TextBlock{TextAlignment=col==3?TextAlignment.Right:TextAlignment.Left,
-                    FontSize=col==3?11.5:12.5,Margin=new Thickness(0,0,col==1?6:0,0)};
+                    FontSize=col==3?11.5:col==2?12:12.5,Margin=new Thickness(0,0,col==1?6:0,0)};
                 Grid.SetColumn(t,col);g.Children.Add(t);
             }
             b.Content=g;
